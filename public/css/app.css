@@ -579,3 +579,10 @@ html.shield #app, html.shield .sheet, html.shield .backdrop { visibility: hidden
 .lock-pass { position: relative; }
 .lock-pass .eye { position: absolute; top: 3px; inset-inline-end: 12px; margin: 0; }
 .lock-pass input { padding-inline: 48px; }
+
+/* never zoom: iOS zooms into any field whose text is under 16px, so every field is at least 16px; no double-tap
+   zoom; the page always fits the screen width (phone, iPad, tablet) and never scrolls sideways. */
+input, textarea, select { font-size: max(16px, 1em) !important; }
+html { touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overflow-x: clip; }
+body { overflow-x: clip; max-width: 100%; }
+img, svg, video, canvas, table { max-width: 100%; }

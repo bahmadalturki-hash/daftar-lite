@@ -12,6 +12,9 @@ import { CURRENCIES, lineValue, profitCalc, ledgerTotals } from './calc.js';
 const S = { user: null, config: null, pages: [], projects: [], page: null, tab: 'items', editing: false, drawerEdit: false, unread: 0, kindChip: 'auto', listUser: null };
 const app = $('#app');
 
+// never zoom: iOS Safari ignores user-scalable=no for pinch, so block its pinch gestures too
+for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+
 const KINDS = {
   accounts: { label: 'حسابات', icon: ICON.book, color: '#5856d6' },
   order: { label: 'طلب', icon: ICON.box, color: '#ff9500' },
