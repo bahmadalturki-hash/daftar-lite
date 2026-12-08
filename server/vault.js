@@ -88,7 +88,7 @@ export const SEALED = {
   entries: { owner: 'user_id', cols: ['person', 'qty', 'price', 'amount', 'note', 'op_date'] },
   ledger: { owner: 'user_id', cols: ['amount', 'note'] },
   notes: { owner: 'user_id', cols: ['body'] },
-  messages: { owner: 'user_id', cols: ['body'] },
+  messages: { owner: 'user_id', cols: ['body', 'audio'] },
   activity: { owner: 'user_id', cols: ['detail'] },
   undo: { owner: 'user_id', cols: ['label', 'data'], rowId: 'user_id' },
 };
@@ -98,5 +98,6 @@ export const DEFAULTS = {
   items: { color: '#16a34a', unit: 'كرتون', buy_price: null, sell_price: null, split_pct: null, seller: '', notes: '' },
   entries: { person: '', qty: null, price: null, amount: null, note: '', op_date: null },
   ledger: { note: '' },
+  messages: { audio: null },
   activity: { detail: '' },
 };

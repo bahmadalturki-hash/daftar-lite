@@ -688,21 +688,45 @@ export function createServer(opts = {}) {
   });
 
   // ----- messages: each user talks only to «الإدارة»
-  const thread = (uid, after = 0) => q('SELECT id, from_admin, body, created_at, read_at FROM messages WHERE user_id = ? AND id > ? ORDER BY id DESC LIMIT 200').all(uid, after).reverse();
+  const thread = (uid, after = 0) => q('SELECT id, user_id, from_admin, body, audio_ms, created_at, read_at FROM messages WHERE user_id = ? AND id > ? ORDER BY id DESC LIMIT 200').all(uid, after).reverse()
+    .map((m) => ({ id: m.id, from_admin: m.from_admin, body: m.body, audio_ms: m.audio_ms, created_at: m.created_at, read_at: m.read_at }));
+  // the admin counts as online while their app is open and unlocked (it asks for news every 20 seconds); nothing is stored
+  let adminSeenAt = 0;
+  const adminOnline = (uid) => Date.now() - adminSeenAt < 70_000 && !q('SELECT hide_online FROM users WHERE id = ?').get(uid)?.hide_online;
+  const AUDIO_MIME = /^audio\/(mp4|webm|ogg|aac|mpeg|x-m4a|wav)$/;
+  /** A message is either text or a voice note (at most 2 minutes, about 1.5 MB). */
+  function saveMessage(uid, fromAdmin, body) {
+    if (body.audio !== undefined) {
+      const mime = String(body.mime || '').split(';')[0].trim().toLowerCase();
+      const data = String(body.audio || '');
+      const ms = Math.round(Number(body.ms));
+      if (!AUDIO_MIME.test(mime) || data.length < 200 || data.length > 2_100_000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data) || !(ms >= 300 && ms <= 125_000)) throw new HttpError(400, 'BAD_AUDIO', 'التسجيل ما ينفع، جرّب مرة ثانية');
+      q('INSERT INTO messages(user_id, from_admin, body, audio, audio_mime, audio_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(uid, fromAdmin, '', data, mime, ms, Date.now());
+    } else {
+      q('INSERT INTO messages(user_id, from_admin, body, created_at) VALUES (?, ?, ?, ?)').run(uid, fromAdmin, str(body.body, { min: 1, max: 2000, name: 'الرسالة' }), Date.now());
+    }
+  }
   route('GET', '/api/messages', ({ me }) => {
     q('UPDATE messages SET read_at = ? WHERE user_id = ? AND from_admin = 1 AND read_at IS NULL').run(Date.now(), me.id);
-    return { messages: thread(me.id) };
+    return { messages: thread(me.id), adminOnline: me.role === 'admin' ? undefined : adminOnline(me.id) };
+  });
+  route('GET', '/api/messages/audio/:id', ({ me, params }) => {
+    const id = Number(params.id) || 0;
+    const m = q('SELECT id, user_id, audio_mime, audio_ms FROM messages WHERE id = ?').get(id);
+    if (!m || m.audio_ms == null || (me.role !== 'admin' && m.user_id !== me.id)) throw NOT_FOUND();
+    const a = q('SELECT id, user_id, audio FROM messages WHERE id = ?').get(id);
+    if (a.tampered || !a.audio) throw NOT_FOUND();
+    return { mime: m.audio_mime, data: a.audio };
   });
   route('GET', '/api/unread', ({ me }) => {
     if (me.role === 'admin') return { unread: q('SELECT COUNT(*) n FROM messages WHERE from_admin = 0 AND read_at IS NULL').get().n };
-    return { unread: q('SELECT COUNT(*) n FROM messages WHERE user_id = ? AND from_admin = 1 AND read_at IS NULL').get(me.id).n };
+    return { unread: q('SELECT COUNT(*) n FROM messages WHERE user_id = ? AND from_admin = 1 AND read_at IS NULL').get(me.id).n, adminOnline: adminOnline(me.id) };
   });
   route('POST', '/api/messages', ({ me, body, ip }) => {
     if (!fw.general.hit(`msg:${me.id}`)) throw new HttpError(429, 'SLOW_DOWN', 'رسائل كثيرة');
-    const text = str(body.body, { min: 1, max: 2000, name: 'الرسالة' });
-    q('INSERT INTO messages(user_id, from_admin, body, created_at) VALUES (?, 0, ?, ?)').run(me.id, text, Date.now());
-    return { messages: thread(me.id) };
-  });
+    saveMessage(me.id, 0, body);
+    return { messages: thread(me.id), adminOnline: adminOnline(me.id) };
+  }, { limit: 3 * 1024 * 1024 });
 
   // ----- admin
   /** Every item of one user, with its totals: what they put in, sold, have left, earned. */
@@ -725,7 +749,7 @@ export function createServer(opts = {}) {
     return s;
   };
   const userRow = (u) => ({
-    ...publicUser(u), disabled: !!u.disabled, sort_order: u.sort_order, created_at: u.created_at, last_seen_at: u.last_seen_at,
+    ...publicUser(u), disabled: !!u.disabled, hide_online: !!u.hide_online, sort_order: u.sort_order, created_at: u.created_at, last_seen_at: u.last_seen_at,
     pages: q('SELECT COUNT(*) n FROM pages WHERE user_id = ? AND deleted = 0').get(u.id).n,
     unread: q('SELECT COUNT(*) n FROM messages WHERE user_id = ? AND from_admin = 0 AND read_at IS NULL').get(u.id).n,
     last_action: q('SELECT action, detail, created_at FROM activity WHERE user_id = ? ORDER BY id DESC LIMIT 1').get(u.id) || null,
@@ -782,6 +806,7 @@ export function createServer(opts = {}) {
   route('PATCH', '/api/admin/users/:id', ({ me, params, body }) => {
     const u = userOr404(params.id);
     if (body.display_name !== undefined) q('UPDATE users SET display_name = ? WHERE id = ?').run(str(body.display_name, { min: 1, max: 40, name: 'الاسم' }), u.id);
+    if (body.hide_online !== undefined) q('UPDATE users SET hide_online = ? WHERE id = ?').run(bool(body.hide_online), u.id);
     if (body.disabled !== undefined) {
       q('UPDATE users SET disabled = ? WHERE id = ?').run(bool(body.disabled), u.id);
       if (body.disabled) q('DELETE FROM sessions WHERE user_id = ?').run(u.id);
@@ -805,9 +830,9 @@ export function createServer(opts = {}) {
   }, { admin: true });
   route('POST', '/api/admin/messages/:id', ({ params, body }) => {
     const u = userOr404(params.id);
-    q('INSERT INTO messages(user_id, from_admin, body, created_at) VALUES (?, 1, ?, ?)').run(u.id, str(body.body, { min: 1, max: 2000, name: 'الرسالة' }), Date.now());
+    saveMessage(u.id, 1, body);
     return { messages: thread(u.id) };
-  }, { admin: true });
+  }, { admin: true, limit: 3 * 1024 * 1024 });
 
   route('PATCH', '/api/admin/settings', ({ body }) => {
     if (body.registration !== undefined) setSetting(db, 'registration_open', body.registration ? '1' : '0');
@@ -921,6 +946,7 @@ export function createServer(opts = {}) {
           if (pathname !== '/api/unread' && Date.now() - session.activeAt > 15_000) q('UPDATE sessions SET active_at = ? WHERE token_hash = ?').run(Date.now(), session.tokenHash);
         }
         if (r.admin && session.user.role !== 'admin') { fw.strike(ip, 3); throw NOT_FOUND(); }
+        if (session.user.role === 'admin' && session.pin === 'open') adminSeenAt = Date.now();
       }
       const body = mutating ? await readBody(req, r.limit) : {};
       const out = await r.handler({ req, res, ip, url, params, body, session, me: session?.user });

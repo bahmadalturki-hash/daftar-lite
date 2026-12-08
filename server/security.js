@@ -99,7 +99,7 @@ export const isProbe = (url) => PROBE.test(url);
 export function securityHeaders(res, { https }) {
   res.setHeader('Content-Security-Policy', [
     "default-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' data:",
-    "connect-src 'self'", "manifest-src 'self'", "font-src 'self'", "form-action 'self'",
+    "connect-src 'self'", "media-src 'self' blob:", "manifest-src 'self'", "font-src 'self'", "form-action 'self'",
     "frame-ancestors 'none'", "base-uri 'none'", "object-src 'none'",
     ...(https ? ['upgrade-insecure-requests'] : []),
   ].join('; '));

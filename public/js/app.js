@@ -9,7 +9,8 @@ import { parseEntry } from './parse.js';
 import { evaluateSheet, colName } from './formula.js';
 import { CURRENCIES, lineValue, profitCalc, ledgerTotals } from './calc.js';
 
-const S = { user: null, config: null, pages: [], projects: [], page: null, tab: 'items', editing: false, drawerEdit: false, unread: 0, kindChip: 'auto', listUser: null };
+const startHash = location.hash; // a shared-session link survives the login screen
+const S = { user: null, config: null, pages: [], projects: [], page: null, tab: 'items', editing: false, drawerEdit: false, unread: 0, adminOnline: false, kindChip: 'auto', listUser: null };
 const app = $('#app');
 
 // never zoom: iOS Safari ignores user-scalable=no for pinch, so block its pinch gestures too
@@ -130,6 +131,7 @@ async function loadPages() {
 
 // ------------------------------------------------------------------ auth screens
 function renderAuth(mode = 'login', extra = {}) {
+  renderFab();
   closeDrawer(true);
   // the very first time, the app has only the Admin account and it has no password yet: Admin chooses it here
   const first = !!S.config?.setup;
@@ -168,7 +170,7 @@ function renderAuth(mode = 'login', extra = {}) {
       await ensurePin(await api('GET', '/api/me'), { fresh: true });
       S.config = await api('GET', '/api/config');
       await loadPages();
-      location.hash = '#/';
+      location.hash = startHash.startsWith('#/share/') ? startHash : '#/';
       route();
       pollUnread();
     } catch (err) { $('#authErr').textContent = err.message; btn.disabled = false; }
@@ -194,11 +196,18 @@ function route() {
   const h = location.hash.replace(/^#/, '') || '/';
   const parts = h.split('/').filter(Boolean);
   ensureDrawer();
+  clearInterval(chatTimer); player.stop(); renderFab();
   if (parts[0] === 's' && parts[1]) return parts[2] === 'i' && parts[3] ? showItem(+parts[1], +parts[3]) : showPage(+parts[1]);
   if (parts[0] === 'messages') return showMessages();
   if (parts[0] === 'settings') return showSettings();
   if (parts[0] === 'admin' && S.user.role === 'admin') return parts[1] === 'u' && parts[2] ? showAdminUser(+parts[2]) : showAdmin();
-  if (parts[0] === 'chat' && S.user.role === 'admin' && parts[1]) return showMessages(+parts[1]);
+  if (parts[0] === 'chat' && S.user.role === 'admin' && parts[1]) return showMessages(+parts[1], parts[2] === 's' ? +parts[3] : 0);
+  if (parts[0] === 'share' && parts[1] && parts[2]) {
+    // a shared session: the admin lands in the chat with that user, the owner in the session itself
+    if (S.user.role === 'admin') location.replace(`#/chat/${+parts[1]}/s/${+parts[2]}`);
+    else location.replace(+parts[1] === S.user.id ? `#/s/${+parts[2]}` : '#/');
+    return;
+  }
   // the admin's home is the list of everyone
   if (S.user.role === 'admin' && !parts.length) { location.replace('#/admin'); return; }
   const last = Number(localStorage.getItem('lastPage'));
@@ -323,6 +332,7 @@ async function pageMenu(p) {
     { label: 'نقل إلى مشروع', value: 'move' },
     { label: p.done ? 'إعادة فتح الجلسة' : 'إنهاء الجلسة', value: 'done' },
     { label: 'نسخ رقم المشاركة', value: 'code' },
+    ...(S.user.role === 'admin' ? [] : [{ label: 'مشاركة الجلسة مع الإدارة', value: 'share' }]),
     { label: 'حذف الجلسة', value: 'delete', danger: true },
   ]);
   if (!v) return;
@@ -341,6 +351,7 @@ async function pageMenu(p) {
       if (pv === 'new') { const id = await newProject(); if (!id) return; pv = String(id); }
       await api('PATCH', `/api/pages/${p.id}`, { project_id: pv === 'none' ? null : Number(pv) });
     }
+    if (v === 'share') return shareSession(p);
     if (v === 'code') { await copy(p.code); toast(`انسخ الرقم ${p.code}`); return; }
     if (v === 'delete') {
       if (!(await confirmSheet(`حذف «${p.name}» وكل اللي فيها؟`, 'حذف الجلسة'))) return;
@@ -1062,36 +1073,195 @@ function mountComposer(it) {
   dictation(mic, ta, () => { source = 'voice'; reparse(); });
 }
 
-// ------------------------------------------------------------------ messages (user ↔ الإدارة)
-async function showMessages(userId) {
+// ------------------------------------------------------------------ messages (user ↔ الإدارة), live while the chat is open
+let chatTimer = null;
+const mmss = (ms) => { const s = Math.max(1, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const presenceText = (on) => (on ? '<span class="dot on"></span>الإدارة متصلة الحين' : '<span class="dot"></span>الإدارة مو متصلة، اترك رسالتك ويردون عليك');
+
+async function showMessages(userId, sharedPage) {
   S.page = null;
   const isAdmin = S.user.role === 'admin';
   const url = isAdmin ? `/api/admin/messages/${userId}` : '/api/messages';
-  let title = 'الإدارة';
-  if (isAdmin) { try { title = (await api('GET', `/api/admin/users/${userId}`)).user.display_name; } catch { /* */ } }
-  const draw = (msgs) => {
+  let title = 'الإدارة', shared = null;
+  if (isAdmin) {
+    try { title = (await api('GET', `/api/admin/users/${userId}`)).user.display_name; } catch { /* */ }
+    if (sharedPage) { try { const pg = (await api('GET', `/api/pages/${sharedPage}`)).page; if (pg.owner_id === userId) shared = pg; } catch { /* */ } }
+  }
+  let sig = '';
+  const draw = (r, force) => {
+    const msgs = r.messages;
+    if (!isAdmin && r.adminOnline !== undefined) { S.adminOnline = !!r.adminOnline; const st = $('#presence'); if (st) st.innerHTML = presenceText(S.adminOnline); renderFab(); }
+    const now = `${msgs.length}:${msgs.length ? msgs[msgs.length - 1].id : 0}`;
+    if (now === sig && !force) return;
+    sig = now;
+    const box = $('#chat'); if (!box) return;
     let lastDay = '';
-    $('#chat').innerHTML = msgs.map((m) => {
+    box.innerHTML = msgs.map((m) => {
       const day = new Date(m.created_at).toLocaleDateString('ar-SA-u-nu-latn', { weekday: 'long', day: 'numeric', month: 'long' });
       const sep = day !== lastDay ? `<div class="chat-time">${day}</div>` : '';
       lastDay = day;
       const mine = isAdmin ? m.from_admin : !m.from_admin;
-      return `${sep}<div class="bubble ${mine ? 'me' : 'them'}">${esc(m.body)}</div>`;
-    }).join('') || '<div class="empty">ما فيه رسائل. اكتب أول رسالة.</div>';
+      const inner = m.audio_ms != null
+        ? `<button class="vnote" data-audio="${m.id}" aria-label="تشغيل الرسالة الصوتية"><span class="vplay">${ICON.play}</span><span class="vbar"><i></i></span><span class="vdur num">${mmss(m.audio_ms)}</span></button>`
+        : esc(m.body ?? '');
+      return `${sep}<div class="bubble ${mine ? 'me' : 'them'}${m.audio_ms != null ? ' voice' : ''}">${inner}</div>`;
+    }).join('') || '<div class="empty">ما فيه رسائل. اكتب أول رسالة أو سجّل صوتك.</div>';
+    player.sync();
     window.scrollTo(0, document.body.scrollHeight);
   };
   app.innerHTML = navBar({ right: isAdmin ? `<button class="nav-btn" data-act="back"><span class="flip">${ICON.back}</span>رجوع</button>` : menuBtn(), title: esc(title) })
-    + `<div class="content"><div class="chat" id="chat"></div></div>
-    <div class="composer"><div class="composer-in"><div class="composer-row"><textarea id="msgText" rows="1" maxlength="2000" placeholder="رسالة"></textarea><button class="round send" id="msgSend" disabled>${ICON.send}</button></div></div></div>`;
-  app.onclick = (e) => { const a = e.target.closest('[data-act]')?.dataset.act; if (a === 'drawer') openDrawer(); if (a === 'back') history.back(); };
-  watchScroll();
-  try { draw((await api('GET', url)).messages); S.unread = 0; } catch (e) { toast(e.message); }
-  const ta = $('#msgText'), btn = $('#msgSend');
-  ta.addEventListener('input', () => { btn.disabled = !ta.value.trim(); ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px'; });
+    + `<div class="content">${isAdmin ? '' : `<div class="presence" id="presence">${presenceText(S.adminOnline)}</div>`}
+      ${shared ? `<button class="shared-chip" data-act="shared">${ICON.folder}<span class="grow">شارك معك جلسة «${esc(shared.name)}»</span><span class="chev">‹</span></button>` : ''}
+      <div class="chat" id="chat"></div></div>
+    <div class="composer"><div class="composer-in"><div class="composer-row" id="msgRow">
+      <textarea id="msgText" rows="1" maxlength="2000" placeholder="رسالة"></textarea>
+      <button class="vbtn" id="msgDict" aria-label="إملاء: تكلم وينكتب كلامك"><span class="round mic">${ICON.mic}</span><small>إملاء</small></button>
+      <button class="vbtn" id="msgVoice" aria-label="تسجيل رسالة صوتية"><span class="round mic">${ICON.wave}</span><small>صوت</small></button>
+      <button class="round send" id="msgSend" hidden aria-label="إرسال">${ICON.send}</button>
+    </div><div class="rec-row" id="recRow" hidden>
+      <button class="round mic" id="recCancel" aria-label="إلغاء التسجيل">${ICON.close}</button>
+      <div class="rec-state"><span class="rec-dot"></span><span class="num" id="recTime">0:00</span><span class="sub">يسجّل…</span></div>
+      <button class="round send" id="recSend" aria-label="إرسال التسجيل">${ICON.send}</button>
+    </div></div></div>`;
+  app.onclick = (e) => {
+    const v = e.target.closest('[data-audio]'); if (v) return player.toggle(+v.dataset.audio);
+    const a = e.target.closest('[data-act]')?.dataset.act;
+    if (a === 'drawer') openDrawer();
+    if (a === 'back') history.back();
+    if (a === 'shared') go(`#/s/${shared.id}`);
+  };
+  watchScroll(); renderFab();
+  const load = async (force) => { const r = await api('GET', url); draw(r, force); S.unread = isAdmin ? S.unread : 0; };
+  try { await load(true); } catch (e) { toast(e.message); }
+  // live: ask for new messages every few seconds, only while this chat is on screen
+  clearInterval(chatTimer);
+  chatTimer = setInterval(() => { if ($('#msgText') && document.visibilityState === 'visible' && !isLocked()) load().catch(() => {}); }, 4000);
+
+  const ta = $('#msgText'), btn = $('#msgSend'), dict = $('#msgDict'), voice = $('#msgVoice');
+  const fit = () => {
+    const has = !!ta.value.trim();
+    btn.hidden = !has; voice.hidden = has;
+    ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 120) + 'px';
+  };
+  ta.addEventListener('input', fit);
+  const post = async (payload) => { draw(await api('POST', url, payload), true); };
   btn.addEventListener('click', async () => {
     btn.disabled = true;
-    try { draw((await api('POST', url, { body: ta.value })).messages); ta.value = ''; } catch (e) { toast(e.message); btn.disabled = false; }
+    try { await post({ body: ta.value }); ta.value = ''; fit(); } catch (e) { toast(e.message); }
+    btn.disabled = false;
   });
+  dictation(dict, ta, fit);
+  voiceNote(voice, { row: $('#msgRow'), rec: $('#recRow'), time: $('#recTime'), cancel: $('#recCancel'), send: $('#recSend') }, post);
+}
+
+/** Record a voice note. The microphone is asked for only when the button is tapped, and released the moment recording ends. */
+function voiceNote(btn, ui, post) {
+  const MAX_MS = 120_000;
+  btn.addEventListener('click', async () => {
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('متصفحك ما يدعم تسجيل الصوت');
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { return toast('اسمح للمايك عشان تسجّل صوتك'); }
+    const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find((t) => MediaRecorder.isTypeSupported?.(t));
+    let rec;
+    try { rec = new MediaRecorder(stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 32000 }); }
+    catch { stream.getTracks().forEach((t) => t.stop()); return toast('ما قدرت أبدأ التسجيل'); }
+    const chunks = [], t0 = Date.now();
+    let keep = false, done = false;
+    const tick = setInterval(() => { const ms = Date.now() - t0; const sec = Math.floor(ms / 1000); ui.time.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; if (ms >= MAX_MS) finish(true); }, 250);
+    const finish = (send) => { if (done) return; done = true; keep = send; clearInterval(tick); try { rec.stop(); } catch { /* */ } };
+    const leave = () => finish(false);
+    ui.cancel.onclick = () => finish(false);
+    ui.send.onclick = () => finish(true);
+    window.addEventListener('hashchange', leave, { once: true });
+    document.addEventListener('visibilitychange', leave, { once: true });
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+    rec.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      window.removeEventListener('hashchange', leave); document.removeEventListener('visibilitychange', leave);
+      ui.rec.hidden = true; ui.row.hidden = false;
+      const ms = Date.now() - t0;
+      if (!keep) return;
+      if (ms < 700) return toast('التسجيل قصير مرة');
+      const blob = new Blob(chunks, { type: rec.mimeType || type || 'audio/mp4' });
+      if (blob.size > 1_500_000) return toast('التسجيل طويل، خليه أقصر');
+      try {
+        const audio = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.onerror = rej; fr.readAsDataURL(blob); });
+        await post({ audio, mime: blob.type.split(';')[0], ms });
+      } catch (e) { toast(e.message || 'ما انرسل التسجيل'); }
+    };
+    ui.time.textContent = '0:00';
+    ui.row.hidden = true; ui.rec.hidden = false;
+    rec.start();
+  });
+}
+
+/** Plays voice notes. The sound is fetched only when asked for, decrypted by the server, and kept in memory only. */
+const player = {
+  el: null, id: 0, urls: new Map(),
+  mark() {
+    for (const b of $$('.vnote')) {
+      const on = +b.dataset.audio === this.id && this.el && !this.el.paused;
+      b.classList.toggle('playing', !!on);
+      b.querySelector('.vplay').innerHTML = on ? ICON.pause : ICON.play;
+      if (+b.dataset.audio !== this.id) b.querySelector('.vbar i').style.width = '0%';
+    }
+  },
+  sync() { this.mark(); },
+  stop() { if (this.el) { this.el.pause(); this.id = 0; this.mark(); } },
+  async toggle(id) {
+    if (!this.el) {
+      this.el = new Audio();
+      this.el.addEventListener('ended', () => { this.id = 0; this.mark(); });
+      this.el.addEventListener('pause', () => this.mark());
+      this.el.addEventListener('timeupdate', () => {
+        const bar = document.querySelector(`.vnote[data-audio="${this.id}"] .vbar i`);
+        const d = this.el.duration;
+        if (bar && Number.isFinite(d) && d > 0) bar.style.width = `${Math.min(100, (this.el.currentTime / d) * 100)}%`;
+      });
+    }
+    if (this.id === id && !this.el.paused) { this.el.pause(); return; }
+    try {
+      if (!this.urls.has(id)) {
+        const r = await api('GET', `/api/messages/audio/${id}`);
+        const bin = atob(r.data), bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        this.urls.set(id, URL.createObjectURL(new Blob([bytes], { type: r.mime })));
+      }
+      if (this.id !== id) { this.el.src = this.urls.get(id); this.id = id; }
+      await this.el.play();
+      this.mark();
+    } catch (e) {
+      this.mark();
+      toast(e && e.name === 'NotAllowedError' ? 'اضغط مرة ثانية عشان يشتغل الصوت' : e && e.name === 'NotSupportedError' ? 'جهازك ما يشغّل هذا التسجيل' : (e.message || 'ما اشتغل الصوت'));
+    }
+  },
+};
+
+// ------------------------------------------------------------------ chat button: always bottom-left
+let fabEl = null;
+function renderFab() {
+  if (!fabEl) {
+    fabEl = document.createElement('button'); fabEl.className = 'fab'; fabEl.setAttribute('aria-label', 'الرسائل');
+    document.body.append(fabEl);
+    fabEl.addEventListener('click', () => {
+      if (S.user.role !== 'admin') return go('#/messages');
+      const m = /^#\/admin\/u\/(\d+)/.exec(location.hash);
+      go(m ? `#/chat/${m[1]}` : '#/admin');
+    });
+  }
+  const inChat = /^#\/(messages|chat)\b/.test(location.hash);
+  fabEl.hidden = !S.user || inChat;
+  if (!S.user) return;
+  const admin = S.user.role === 'admin';
+  fabEl.innerHTML = `${ICON.chat}${S.unread ? `<span class="unread">${S.unread}</span>` : ''}${!admin ? `<span class="dot ${S.adminOnline ? 'on' : ''}"></span>` : ''}`;
+}
+
+/** «مشاركة الجلسة»: a link the user sends to the admin from any app. Only the admin (signed in, PIN entered) can open it. */
+async function shareSession(p) {
+  const link = `${location.origin}/#/share/${S.user.id}/${p.id}`;
+  const text = `جلسة «${p.name}» في دفتر ليو بيتا`;
+  if (navigator.share) { try { await navigator.share({ title: 'دفتر ليو بيتا', text, url: link }); return; } catch (e) { if (e && e.name === 'AbortError') return; } }
+  await copy(link); toast('انتسخ الرابط، أرسله للإدارة');
 }
 
 // ------------------------------------------------------------------ settings
@@ -1225,6 +1395,7 @@ async function showAdminUser(uid) {
   app.innerHTML = navBar({ right: `<button class="nav-btn" data-act="back"><span class="flip">${ICON.back}</span>المستخدمين</button>`, title: esc(u.display_name), large: esc(u.display_name), sub: `@${esc(u.username)} · ${u.last_seen_at ? `آخر ظهور ${ago(u.last_seen_at)}` : 'ما دخل بعد'}` }) + `<div class="content">
     <div class="group">
       <button class="row icon-row" data-act="chat"><span class="ico" data-bg="#007aff">${ICON.chat}</span><span class="grow">الرسائل</span>${u.unread ? `<span class="unread">${u.unread}</span>` : ''}<span class="chev">‹</span></button>
+      <button class="row icon-row" data-act="presence"><span class="ico" data-bg="${u.hide_online ? '#8e8e93' : '#34c759'}">●</span><span class="grow">${u.hide_online ? 'مخفي عنه: ما يشوفني متصل' : 'يشوفني متصل'}</span><span class="sub">${u.hide_online ? 'إظهار' : 'إخفاء'}</span></button>
       <button class="row icon-row" data-act="rename"><span class="ico" data-bg="#ff9500">✎</span><span class="grow">تغيير الاسم</span><span class="chev">‹</span></button>
       <button class="row icon-row" data-act="newitem"><span class="ico" data-bg="#007aff">${ICON.plus}</span><span class="grow">صنف جديد له</span><span class="chev">‹</span></button>
       <button class="row icon-row" data-act="newpage"><span class="ico" data-bg="#34c759">${ICON.plus}</span><span class="grow">جلسة جديدة له</span><span class="chev">‹</span></button>
@@ -1253,6 +1424,7 @@ async function showAdminUser(uid) {
     try {
       if (a === 'back') return go('#/admin');
       if (a === 'chat') return go(`#/chat/${u.id}`);
+      if (a === 'presence') { await api('PATCH', `/api/admin/users/${u.id}`, { hide_online: !u.hide_online }); toast(u.hide_online ? 'صار يشوفك متصل' : 'انخفى ظهورك عنه'); return showAdminUser(u.id); }
       if (a === 'rename') {
         const name = await bottomSheet({ title: 'اسمه عندك', html: `<div class="group"><div class="field"><input name="n" maxlength="40" value="${esc(u.display_name)}"></div></div>`, onOk: (s) => s.querySelector('[name=n]').value.trim() || false });
         if (name) { await api('PATCH', `/api/admin/users/${u.id}`, { display_name: name }); showAdminUser(u.id); }
@@ -1298,7 +1470,7 @@ function pollUnread() {
   clearTimeout(pollTimer);
   const tick = async () => {
     if (!S.user) return;
-    if (document.visibilityState === 'visible') { try { const r = await api('GET', '/api/unread'); if (r.unread !== S.unread) { S.unread = r.unread; renderDrawer(); } } catch { /* */ } }
+    if (document.visibilityState === 'visible') { try { const r = await api('GET', '/api/unread'); if (r.unread !== S.unread || !!r.adminOnline !== !!S.adminOnline) { S.unread = r.unread; S.adminOnline = !!r.adminOnline; renderDrawer(); renderFab(); const st = $('#presence'); if (st) st.innerHTML = presenceText(S.adminOnline); } } catch { /* */ } }
     pollTimer = setTimeout(tick, 20000);
   };
   tick();

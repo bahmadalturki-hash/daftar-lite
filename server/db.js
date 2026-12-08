@@ -150,6 +150,10 @@ const MIGRATIONS = [
   ['sessions', 'locked', 'INTEGER NOT NULL DEFAULT 0'],
   ['sessions', 'pin_fails', 'INTEGER NOT NULL DEFAULT 0'],
   ['sessions', 'active_at', 'INTEGER NOT NULL DEFAULT 0'],
+  ['messages', 'audio', 'TEXT'],              // a voice note (base64, encrypted like the text)
+  ['messages', 'audio_mime', 'TEXT'],
+  ['messages', 'audio_ms', 'INTEGER'],
+  ['users', 'hide_online', 'INTEGER NOT NULL DEFAULT 0'], // 1 = the admin does not show as online to this user
 ];
 
 export function openDb(file) {
