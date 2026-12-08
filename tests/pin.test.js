@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from '../server/app.js';
 
 test('6-digit lock: setup, lock, unlock, wrong tries, idle, admin reset', async () => {
-  const server = createServer({ dbFile: ':memory:', setupCode: 'S3TUP', pinIdleMs: 400 });
+  const server = createServer({ dbFile: ':memory:', pinIdleMs: 400 });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const client = () => {
@@ -18,7 +18,7 @@ test('6-digit lock: setup, lock, unlock, wrong tries, idle, admin reset', async 
   const reset = () => { server.firewall.bans.clear(); server.firewall.strikes.hits.clear(); server.firewall.auth.hits.clear(); };
   try {
     const admin = client(), u = client();
-    await admin('POST', '/api/register', { username: 'boss', password: 'password1', setup: 'S3TUP' });
+    await admin('POST', '/api/register', { username: 'Admin', password: 'password1' });
     await admin('POST', '/api/pin/set', { pin: '864209' });
     await u('POST', '/api/register', { username: 'sami', password: 'password1' });
     assert.equal((await u('GET', '/api/pages')).status, 428, 'no data before a PIN is chosen');

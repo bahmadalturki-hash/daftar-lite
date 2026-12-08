@@ -54,9 +54,9 @@ const toNum = (v) => { const s = String(v ?? '').replace(/[٠-٩]/g, (c) => '٠�
 // ------------------------------------------------------------------ theme
 // «classic» = the iOS look (auto/light/dark). The others are skins drawn over the light palette.
 const THEMES = [
-  { k: 'auto', label: 'كلاسيك', sub: 'حسب الجوال' },
-  { k: 'light', label: 'كلاسيك فاتح', sub: '' },
-  { k: 'dark', label: 'كلاسيك داكن', sub: '' },
+  { k: 'dark', label: 'داكن', sub: 'الأساسي' },
+  { k: 'light', label: 'فاتح', sub: '' },
+  { k: 'auto', label: 'تلقائي', sub: 'حسب الجوال' },
   { k: 'white', label: 'أبيض', sub: 'نظيف وبسيط' },
   { k: 'gray', label: 'رمادي', sub: 'هادي' },
   { k: 'metal', label: 'ميتاليك', sub: 'رمادي يلمع، 3D' },
@@ -66,7 +66,7 @@ const SKINS = new Set(['white', 'gray', 'metal', 'pearl']);
 const BAR_COLOR = { light: '#f2f2f7', dark: '#000000', white: '#ffffff', gray: '#e3e5e9', metal: '#1b1e23', pearl: '#f7f0fd' };
 const media = window.matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
-  const pref = S.user?.theme || localStorage.getItem('theme') || 'auto';
+  const pref = S.user?.theme || localStorage.getItem('theme') || 'dark'; // dark is the default
   const dark = pref === 'dark' || pref === 'metal' || (pref === 'auto' && media.matches); // the metal skin is a dark one
   const root = document.documentElement;
   root.dataset.theme = dark ? 'dark' : 'light';
@@ -128,28 +128,30 @@ async function loadPages() {
 // ------------------------------------------------------------------ auth screens
 function renderAuth(mode = 'login', extra = {}) {
   closeDrawer(true);
-  const setup = S.config?.setup;
-  const tabs = [['login', 'دخول'], ...(S.config?.registration ? [['register', setup ? 'تجهيز المدير' : 'حساب جديد']] : []), ['recover', 'نسيت كلمة المرور']];
+  // the very first time, the app has only the Admin account and it has no password yet: Admin chooses it here
+  const first = !!S.config?.setup;
+  const adminName = S.config?.adminName || 'Admin';
+  if (first) mode = 'register';
+  const tabs = [['login', 'دخول'], ...(S.config?.registration ? [['register', 'حساب جديد']] : []), ['recover', 'نسيت كلمة المرور']];
   app.innerHTML = `<div class="auth">
     <img class="logo" src="/icon-192.png" alt="">
     <h1>دفتر</h1>
-    <p class="lead">${mode === 'recover' ? 'اكتب رقم الاستعادة اللي عطيناك إياه' : 'اسم المستخدم وكلمة المرور، وبس'}</p>
-    <div class="seg" id="authTabs">${tabs.map(([k, l]) => `<button data-mode="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>
+    <p class="lead">${first ? `أول دخول: اختر كلمة المرور للمدير <b>${esc(adminName)}</b>` : mode === 'recover' ? 'اكتب رقم الاستعادة اللي عطيناك إياه' : 'اسم المستخدم وكلمة المرور، وبس'}</p>
+    ${first ? '' : `<div class="seg" id="authTabs">${tabs.map(([k, l]) => `<button data-mode="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>`}
     <form id="authForm" autocomplete="on">
       <div class="group-title"></div>
       <div class="group">
-        <div class="field"><label>المستخدم</label><input name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required maxlength="32" value="${esc(extra.username || '')}"></div>
+        <div class="field"><label>المستخدم</label><input name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required maxlength="32" value="${esc(first ? adminName : extra.username || '')}"${first ? ' readonly' : ''}></div>
         ${mode === 'recover' ? '<div class="field"><label>رقم الاستعادة</label><input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="0000-0000-0000-0000" required maxlength="24"></div>' : ''}
         <div class="field"><label>${mode === 'recover' ? 'كلمة جديدة' : 'كلمة المرور'}</label><input name="password" type="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required maxlength="128" ${mode === 'login' ? '' : 'minlength="8"'}></div>
-        ${mode === 'register' && setup ? '<div class="field"><label>رمز التجهيز</label><input name="setup" autocomplete="off" required></div>' : ''}
       </div>
       ${mode !== 'login' ? '<div class="note-box">كلمة المرور ٨ أحرف أو أكثر. بعدها نعطيك <b>رقم استعادة</b> من ١٦ رقم: اكتبه واحفظه، هو الطريقة الوحيدة لاسترجاع الحساب لو نسيت كلمة المرور.</div>' : ''}
       <div class="err-box" id="authErr"></div>
-      <button class="btn" type="submit">${mode === 'login' ? 'دخول' : mode === 'register' ? 'إنشاء الحساب' : 'استعادة الحساب'}</button>
+      <button class="btn" type="submit">${first ? 'حفظ كلمة المرور والدخول' : mode === 'login' ? 'دخول' : mode === 'register' ? 'إنشاء الحساب' : 'استعادة الحساب'}</button>
     </form>
     <div class="note-box center">🔒 بدون إيميل، بدون رقم جوال، بدون تتبّع أو موقع.</div>
   </div>`;
-  $('#authTabs').addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) renderAuth(b.dataset.mode, { username: $('[name=username]').value }); });
+  $('#authTabs')?.addEventListener('click', (e) => { const b = e.target.closest('[data-mode]'); if (b) renderAuth(b.dataset.mode, { username: $('[name=username]').value }); });
   $('#authForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
@@ -1096,7 +1098,7 @@ function showSettings() {
   app.innerHTML = navBar({ left: menuBtn(), large: 'الإعدادات' }) + `<div class="content">
     <div class="group"><div class="row icon-row"><span class="avatar big">${esc((u.display_name || u.username).slice(0, 1))}</span><span class="grow"><div class="title"><b>${esc(u.display_name || u.username)}</b></div><div class="sub">@${esc(u.username)}${u.role === 'admin' ? ' · المدير' : ''}</div></span></div></div>
     <div class="group-title">المظهر</div>
-    <div class="themes" id="theme">${THEMES.map((t) => `<button data-theme="${t.k}" class="theme-card${(u.theme || 'auto') === t.k ? ' on' : ''}"><span class="swatch-t t-${t.k}" aria-hidden="true"><i></i><i></i><i></i></span><b>${t.label}</b>${t.sub ? `<small>${t.sub}</small>` : ''}</button>`).join('')}</div>
+    <div class="themes" id="theme">${THEMES.map((t) => `<button data-theme="${t.k}" class="theme-card${(u.theme || 'dark') === t.k ? ' on' : ''}"><span class="swatch-t t-${t.k}" aria-hidden="true"><i></i><i></i><i></i></span><b>${t.label}</b>${t.sub ? `<small>${t.sub}</small>` : ''}</button>`).join('')}</div>
     <div class="group-title">العملة الافتراضية للجلسات الجديدة</div>
     <div class="group"><div class="field"><select id="cur">${Object.entries(CURRENCIES).map(([k, v]) => `<option value="${k}"${k === u.currency ? ' selected' : ''}>${esc(v.label)} — ${esc(v.sym)}</option>`).join('')}</select></div></div>
     <div class="group-title">الأمان</div>

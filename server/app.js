@@ -23,6 +23,7 @@ const LEDGER_KINDS = new Set(['owed', 'transfer', 'pay']);
 const THEMES = ['auto', 'light', 'dark', 'white', 'gray', 'metal', 'pearl'];
 const COLOR = /^#[0-9a-f]{6}$/i;
 const USERNAME = /^[\p{L}\p{N}_.-]{3,32}$/u;
+const ADMIN_NAME = 'Admin'; // the one admin account; it chooses its password the first time it is opened
 const DAY = 86_400_000;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -85,7 +86,6 @@ export function createServer(opts = {}) {
     dbFile: opts.dbFile ?? process.env.DB_FILE ?? path.join(__dirname, '..', 'data', 'daftar-lite.db'),
     https: opts.https ?? process.env.COOKIE_SECURE === 'true',
     trustProxy: opts.trustProxy ?? process.env.TRUST_PROXY === 'true',
-    setupCode: opts.setupCode ?? process.env.SETUP_CODE ?? '',
     allowedHosts: (opts.allowedHosts ?? process.env.ALLOWED_HOSTS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
   };
   const db = opts.db || openDb(cfg.dbFile);
@@ -203,15 +203,18 @@ export function createServer(opts = {}) {
 
   route('GET', '/api/health', () => ({ ok: true }), { auth: false });
 
-  route('GET', '/api/config', () => { const hasAdmin = !!q("SELECT 1 FROM users WHERE role='admin'").get(); return { registration: hasAdmin ? getSetting(db, 'registration_open', '1') === '1' : !!cfg.setupCode, setup: !hasAdmin }; }, { auth: false });
+  // «setup» = the Admin account has no password yet: the first person to open the app as Admin chooses it
+  route('GET', '/api/config', () => { const hasAdmin = !!q("SELECT 1 FROM users WHERE role='admin'").get(); return { registration: hasAdmin && getSetting(db, 'registration_open', '1') === '1', setup: !hasAdmin, adminName: ADMIN_NAME }; }, { auth: false });
 
   route('POST', '/api/register', async ({ body, res, ip }) => {
     if (!fw.auth.hit(ip)) { fw.strike(ip, 2); throw new HttpError(429, 'SLOW_DOWN', 'محاولات كثيرة، جرّب بعد شوي'); }
     const noAdmin = !q("SELECT 1 FROM users WHERE role='admin'").get();
-    // the first account becomes the admin, and only with the setup code from the server's settings
-    if (noAdmin && (!cfg.setupCode || typeof body.setup !== 'string' || !safeEqual(body.setup.trim(), cfg.setupCode))) { fw.strike(ip, 3); throw new HttpError(403, 'SETUP', 'البرنامج ما تجهّز بعد'); }
-    if (!noAdmin && getSetting(db, 'registration_open', '1') !== '1') throw new HttpError(403, 'CLOSED', 'التسجيل مقفل، كلّم الإدارة');
     const username = str(body.username, { name: 'اسم المستخدم' });
+    const isAdminName = username.toLowerCase() === ADMIN_NAME.toLowerCase();
+    // the admin is always the user «Admin»: until it has a password nobody else can sign up, and nobody else can take the name
+    if (noAdmin && !isAdminName) { fw.strike(ip, 3); throw new HttpError(403, 'SETUP', `أول دخول يكون للمدير ${ADMIN_NAME}`); }
+    if (!noAdmin && isAdminName) throw new HttpError(409, 'TAKEN', 'اسم المستخدم مستخدم، اختر اسم ثاني');
+    if (!noAdmin && getSetting(db, 'registration_open', '1') !== '1') throw new HttpError(403, 'CLOSED', 'التسجيل مقفل، كلّم الإدارة');
     if (!USERNAME.test(username)) throw bad('اسم المستخدم من ٣ إلى ٣٢ حرف أو رقم، بدون مسافات');
     const pass = password(body.password);
     const code = newRecoveryCode();
@@ -219,9 +222,11 @@ export function createServer(opts = {}) {
     let user;
     try {
       user = tx(db, () => {
-        const role = q("SELECT 1 FROM users WHERE role='admin'").get() ? 'user' : 'admin'; // the very first account is the admin
+        const role = q("SELECT 1 FROM users WHERE role='admin'").get() ? 'user' : 'admin';
+        if (role === 'admin' && !isAdminName) throw new HttpError(403, 'SETUP', `أول دخول يكون للمدير ${ADMIN_NAME}`);
+        const name = role === 'admin' ? ADMIN_NAME : username;
         const order = (q('SELECT MAX(sort_order) m FROM users').get().m ?? 0) + 1;
-        const r = q('INSERT INTO users(username, display_name, pass_hash, recovery_hash, role, sort_order, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(username, username, ph, rh, role, order, Date.now(), Date.now());
+        const r = q("INSERT INTO users(username, display_name, pass_hash, recovery_hash, role, sort_order, created_at, last_seen_at, theme) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'dark')").run(name, name, ph, rh, role, order, Date.now(), Date.now());
         return q('SELECT * FROM users WHERE id = ?').get(r.lastInsertRowid);
       });
     } catch (e) {
@@ -742,13 +747,14 @@ export function createServer(opts = {}) {
   route('POST', '/api/admin/users', async ({ me, body }) => {
     const username = str(body.username, { name: 'اسم المستخدم' });
     if (!USERNAME.test(username)) throw bad('اسم المستخدم من ٣ إلى ٣٢ حرف أو رقم، بدون مسافات');
+    if (username.toLowerCase() === ADMIN_NAME.toLowerCase()) throw new HttpError(409, 'TAKEN', 'اسم المستخدم مستخدم، اختر اسم ثاني');
     const pass = password(body.password);
     const display = str(body.display_name, { max: 40 }) || username;
     const code = newRecoveryCode();
     const [ph, rh] = await Promise.all([hashSecret(pass), hashSecret(normalizeRecovery(code))]);
     try {
       const order = (q('SELECT MAX(sort_order) m FROM users').get().m ?? 0) + 1;
-      q("INSERT INTO users(username, display_name, pass_hash, recovery_hash, role, sort_order, created_at) VALUES (?, ?, ?, ?, 'user', ?, ?)").run(username, display, ph, rh, order, Date.now());
+      q("INSERT INTO users(username, display_name, pass_hash, recovery_hash, role, sort_order, created_at, theme) VALUES (?, ?, ?, ?, 'user', ?, ?, 'dark')").run(username, display, ph, rh, order, Date.now());
     } catch (e) { if (String(e.message).includes('UNIQUE')) throw new HttpError(409, 'TAKEN', 'اسم المستخدم مستخدم'); throw e; }
     log(me.id, 'admin_create_user', username);
     return { recoveryCode: code };

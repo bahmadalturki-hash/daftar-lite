@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from '../server/app.js';
 
 async function boot() {
-  const server = createServer({ dbFile: ':memory:', setupCode: 'S3TUP' });
+  const server = createServer({ dbFile: ':memory:' });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const client = () => {
@@ -27,8 +27,14 @@ test('auth, isolation, admin, undo, firewall', async () => {
   try {
     const admin = client(), u1 = client(), u2 = client();
     assert.equal((await u1.call('POST', '/api/register', { username: 'early', password: 'password1' })).status, 403, 'no account before the admin exists');
-    assert.equal((await admin.call('POST', '/api/register', { username: 'boss', password: 'password1', setup: 'wrong' })).status, 403);
-    const a = await admin.call('POST', '/api/register', { username: 'boss', password: 'password1', setup: 'S3TUP' });
+    assert.equal((await admin.call('POST', '/api/register', { username: 'boss', password: 'password1' })).status, 403, 'only Admin can be the first account');
+  assert.equal((await admin.call('GET', '/api/config')).body.setup, true);
+    const a = await admin.call('POST', '/api/register', { username: 'admin', password: 'password1' });
+  assert.equal(a.body.user?.username, 'Admin', 'the admin account is always named Admin');
+  assert.equal(a.body.user?.role, 'admin');
+  assert.equal(a.body.user?.theme, 'dark', 'dark is the default theme');
+  assert.equal((await u1.call('GET', '/api/config')).body.setup, false);
+  assert.equal((await u1.call('POST', '/api/register', { username: 'ADMIN', password: 'password1' })).status, 409, 'nobody else can take the Admin name');
     assert.equal(a.body.user.role, 'admin');
     const r1 = await u1.call('POST', '/api/register', { username: 'ali', password: 'password1' });
     assert.equal(r1.body.user.role, 'user');

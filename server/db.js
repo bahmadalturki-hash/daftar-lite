@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS users (
   role          TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user','admin')),
   sort_order    INTEGER NOT NULL DEFAULT 0,
   currency      TEXT NOT NULL DEFAULT 'SAR',
-  theme         TEXT NOT NULL DEFAULT 'auto',
+  theme         TEXT NOT NULL DEFAULT 'dark',
   disabled      INTEGER NOT NULL DEFAULT 0,
   failed_logins INTEGER NOT NULL DEFAULT 0,
   locked_until  INTEGER NOT NULL DEFAULT 0,

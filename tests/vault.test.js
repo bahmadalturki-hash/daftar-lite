@@ -21,7 +21,7 @@ test('vault: seal/open, tamper and swap detection', () => {
 });
 
 async function withServer(dbFile, fn) {
-  const server = createServer({ dbFile, setupCode: 'S3TUP' });
+  const server = createServer({ dbFile });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   let cookie = '', csrf = '';
@@ -39,7 +39,7 @@ test('data is encrypted on disk; edits and swaps in the file are caught', async 
   const dbFile = path.join(dir, 'd.db');
   let pageId, itemId;
   await withServer(dbFile, async (call) => {
-    await call('POST', '/api/register', { username: 'boss', password: 'password1', setup: 'S3TUP' });
+    await call('POST', '/api/register', { username: 'Admin', password: 'password1' });
     await call('POST', '/api/pin/set', { pin: '135790' });
     pageId = (await call('POST', '/api/pages', { name: 'سري جدا', kind: 'accounts' })).body.page.id;
     itemId = (await call('POST', `/api/pages/${pageId}/items`, { name: 'تمر خلاص', buy_price: 40 })).body.id;
@@ -56,7 +56,7 @@ test('data is encrypted on disk; edits and swaps in the file are caught', async 
   raw.prepare('UPDATE entries SET price = 1 WHERE id = ?').run(e2.id);
   raw.close();
   await withServer(dbFile, async (call) => {
-    await call('POST', '/api/login', { username: 'boss', password: 'password1' });
+    await call('POST', '/api/login', { username: 'Admin', password: 'password1' });
     await call('POST', '/api/pin/unlock', { pin: '135790' });
     const page = (await call('GET', `/api/pages/${pageId}`)).body.page;
     assert.equal(page.name, 'سري جدا', 'untouched values still open');
