@@ -14,6 +14,7 @@ services:
       TRUST_PROXY: "true"
       ALLOWED_HOSTS: "${APP_HOST}"
       SETUP_CODE: "${SETUP_CODE}"
+      DATA_KEY: "${DATA_KEY:-}"
     volumes:
       - data:/data
     labels:

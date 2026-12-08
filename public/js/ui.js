@@ -5,6 +5,7 @@ export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&a
 
 let csrf = '';
 export const setCsrf = (c) => { csrf = c || ''; };
+export const getCsrf = () => csrf;
 export async function api(method, url, body) {
   const res = await fetch(url, {
     method, credentials: 'same-origin', cache: 'no-store',
@@ -17,6 +18,7 @@ export async function api(method, url, body) {
     const err = new Error(data?.error?.message || (res.status === 429 ? 'محاولات كثيرة، جرّب بعد شوي' : res.status === 403 ? 'طلب مرفوض' : 'صار خطأ في الاتصال'));
     err.status = res.status; err.code = data?.error?.code;
     if (res.status === 401 && err.code === 'AUTH') window.dispatchEvent(new CustomEvent('auth-lost'));
+    if (err.code === 'PIN_LOCKED' || err.code === 'PIN_SETUP') window.dispatchEvent(new CustomEvent('pin-needed', { detail: err.code }));
     throw err;
   }
   return data;

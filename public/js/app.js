@@ -4,6 +4,7 @@
 //   #/messages    chat with الإدارة  #/settings   account
 //   #/admin       users (admin)      #/admin/u/3  one user (admin)
 import { $, $$, esc, api, setCsrf, ICON, toast, actionSheet, bottomSheet, confirmSheet, paint, makeSortable } from './ui.js';
+import { pinGate, isLocked, watchBackground } from './lock.js';
 import { parseEntry } from './parse.js';
 import { evaluateSheet, colName } from './formula.js';
 import { CURRENCIES, lineValue, profitCalc, ledgerTotals } from './calc.js';
@@ -40,6 +41,7 @@ const ago = (t) => {
   if (s < 86400) return `قبل ${Math.floor(s / 3600)} س`;
   return new Date(t).toLocaleDateString('ar-SA-u-nu-latn', { day: 'numeric', month: 'short' });
 };
+const dayOf = (d) => { try { return new Date(`${d}T12:00:00`).toLocaleDateString('ar-SA-u-ca-gregory-nu-latn', { day: 'numeric', month: 'short', year: 'numeric' }); } catch { return d; } };
 const timeOf = (t) => new Date(t).toLocaleString('ar-SA-u-nu-latn', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const dateOf = (t) => new Date(t).toLocaleDateString('ar-SA-u-nu-latn', { day: 'numeric', month: 'short', year: 'numeric' });
 const daysText = (n) => (n <= 0 ? 'أقل من يوم' : n === 1 ? 'يوم' : n === 2 ? 'يومين' : n <= 10 ? `${n} أيام` : `${n} يوم`);
@@ -64,7 +66,7 @@ const SKINS = new Set(['white', 'gray', 'metal', 'pearl']);
 const media = window.matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
   const pref = S.user?.theme || localStorage.getItem('theme') || 'auto';
-  const dark = pref === 'dark' || (pref === 'auto' && media.matches);
+  const dark = pref === 'dark' || pref === 'metal' || (pref === 'auto' && media.matches); // the metal skin is a dark one
   const root = document.documentElement;
   root.dataset.theme = dark ? 'dark' : 'light';
   if (SKINS.has(pref)) root.dataset.skin = pref; else delete root.dataset.skin;
@@ -74,11 +76,36 @@ applyTheme();
 
 // ------------------------------------------------------------------ boot
 window.addEventListener('auth-lost', () => { S.user = null; renderAuth(); });
+// the 6-digit lock: a data request refused because the app is locked brings the lock screen up
+window.addEventListener('pin-needed', async (e) => {
+  if (isLocked() || !S.user) return;
+  await pinGate({ mode: e.detail === 'PIN_SETUP' ? 'setup' : 'unlock', username: S.user?.display_name || S.user?.username });
+  afterUnlock();
+});
+async function afterUnlock() {
+  try { const me = await api('GET', '/api/me'); S.user = me.user; setCsrf(me.csrf); applyTheme(); await loadPages(); route(); } catch { /* */ }
+}
+watchBackground({ isSignedIn: () => !!S.user, onUnlocked: afterUnlock, username: () => S.user?.display_name || S.user?.username || '' });
+
+/** Make sure the session is open: ask for the PIN (or to choose one) before anything is shown. */
+async function ensurePin(me, { fresh = false } = {}) {
+  if (me.pin === 'setup') await pinGate({ mode: 'setup', needPassword: me.needPassword });
+  else if (me.pin === 'locked') await pinGate({ mode: 'unlock', username: me.user.username });
+  else if (!fresh) {
+    // every time the app is opened: lock first, then ask
+    await api('POST', '/api/pin/lock', {});
+    await pinGate({ mode: 'unlock', username: me.user.display_name || me.user.username });
+  }
+  const now = await api('GET', '/api/me');
+  S.user = now.user; setCsrf(now.csrf); applyTheme();
+}
+
 async function boot() {
   try { S.config = await api('GET', '/api/config'); } catch { S.config = { registration: false }; }
   try {
     const me = await api('GET', '/api/me');
     S.user = me.user; setCsrf(me.csrf); applyTheme();
+    await ensurePin(me);
     await loadPages();
     route();
     pollUnread();
@@ -129,6 +156,8 @@ function renderAuth(mode = 'login', extra = {}) {
       const r = await api('POST', mode === 'login' ? '/api/login' : mode === 'register' ? '/api/register' : '/api/recover', f);
       S.user = r.user; setCsrf(r.csrf); applyTheme();
       if (r.recoveryCode) await showRecovery(r.recoveryCode, mode === 'recover');
+      app.innerHTML = '';
+      await ensurePin(await api('GET', '/api/me'), { fresh: true });
       S.config = await api('GET', '/api/config');
       await loadPages();
       location.hash = '#/';
@@ -162,6 +191,8 @@ function route() {
   if (parts[0] === 'settings') return showSettings();
   if (parts[0] === 'admin' && S.user.role === 'admin') return parts[1] === 'u' && parts[2] ? showAdminUser(+parts[2]) : showAdmin();
   if (parts[0] === 'chat' && S.user.role === 'admin' && parts[1]) return showMessages(+parts[1]);
+  // the admin's home is the list of everyone
+  if (S.user.role === 'admin' && !parts.length) { location.replace('#/admin'); return; }
   const last = Number(localStorage.getItem('lastPage'));
   const target = S.pages.find((p) => p.id === last) || S.pages.find((p) => !p.done) || S.pages[0];
   if (target) { location.replace(`#/s/${target.id}`); return; }
@@ -934,7 +965,7 @@ function entryRow(e, cur, unit) {
   const txt = entryText(e, cur, unit);
   const v = lineValue(e);
   const sign = e.kind === 'pay' ? 'pos' : e.kind === 'expense' || e.kind === 'buy' ? '' : '';
-  return `<button class="row icon-row entry" data-entry="${e.id}"><span class="ico ${k.cls}">${k.short}</span><span class="grow"><div class="title ${e.kind === 'note' ? 'prewrap' : ''}">${esc(txt.title)}</div><div class="sub">${txt.sub ? `${esc(txt.sub)} · ` : ''}${timeOf(e.created_at)}${e.source === 'voice' ? ' · 🎤' : ''}</div></span>${e.kind !== 'note' ? `<span class="amt ${sign}">${money(v, cur)}</span>` : ''}</button>`;
+  return `<button class="row icon-row entry" data-entry="${e.id}"><span class="ico ${k.cls}">${k.short}</span><span class="grow"><div class="title ${e.kind === 'note' ? 'prewrap' : ''}">${esc(txt.title)}</div><div class="sub">${txt.sub ? `${esc(txt.sub)} · ` : ''}${e.op_date ? dayOf(e.op_date) : timeOf(e.created_at)}${e.source === 'voice' ? ' · 🎤' : ''}</div></span>${e.kind !== 'note' ? `<span class="amt ${sign}">${money(v, cur)}</span>` : ''}</button>`;
 }
 
 async function entrySheet(e, it) {
@@ -947,8 +978,9 @@ async function entrySheet(e, it) {
       <div class="field"><label>السعر</label><input name="price" inputmode="decimal" value="${e.price ?? ''}"></div>
       <div class="field"><label>المبلغ</label><input name="amount" inputmode="decimal" value="${e.amount ?? ''}"></div>
       <div class="field"><label>ملاحظة</label><input name="note" maxlength="1000" value="${esc(e.note)}"></div>
+      <div class="field"><label>التاريخ</label><input name="op_date" type="date" value="${esc(e.op_date || toDateInput(e.created_at))}"></div>
     </div>
-    <div class="group-foot">الشراء والبيع: العدد × السعر. الدفع والمصروف: المبلغ.</div>
+    <div class="group-foot">الشراء والبيع: العدد × السعر. الدفع والمصروف: المبلغ. التاريخ تقدر تغيّره لأي يوم.</div>
     <div class="group-title"></div><button type="button" class="btn red" data-del>حذف السطر</button>`,
     onMount: (sheet, close) => sheet.querySelector('[data-del]').addEventListener('click', async () => {
       if (!(await confirmSheet('حذف هذا السطر؟'))) return;
@@ -956,7 +988,7 @@ async function entrySheet(e, it) {
     }),
     onOk: (sheet) => {
       const v = (n) => sheet.querySelector(`[name=${n}]`).value;
-      return api('PATCH', `/api/entries/${e.id}`, { kind: v('kind'), person: v('person'), qty: v('qty'), price: v('price'), amount: v('amount'), note: v('note') });
+      return api('PATCH', `/api/entries/${e.id}`, { kind: v('kind'), person: v('person'), qty: v('qty'), price: v('price'), amount: v('amount'), note: v('note'), op_date: v('op_date') || null });
     },
   });
   if (r) showItem(S.page.id, it.id, true);
@@ -1067,6 +1099,8 @@ function showSettings() {
     <div class="group-title">الأمان</div>
     <div class="group">
       <button class="row icon-row" data-act="pass"><span class="ico" data-bg="#8e8e93">${ICON.key}</span><span class="grow">تغيير كلمة المرور</span><span class="chev">‹</span></button>
+      <button class="row icon-row" data-act="pin"><span class="ico" data-bg="#5856d6">${ICON.shield}</span><span class="grow">تغيير رمز الدخول (٦ أرقام)</span><span class="chev">‹</span></button>
+      <button class="row icon-row" data-act="lock"><span class="ico" data-bg="#8e8e93">${ICON.shield}</span><span class="grow">اقفل الحين</span><span class="chev">‹</span></button>
       <button class="row icon-row" data-act="recovery"><span class="ico" data-bg="#34c759">${ICON.shield}</span><span class="grow">رقم استعادة جديد</span><span class="chev">‹</span></button>
     </div>
     <div class="group-foot">تغيير كلمة المرور يطلّعك من كل الأجهزة الثانية.</div>
@@ -1092,6 +1126,8 @@ function showSettings() {
       const ok = await bottomSheet({ title: 'كلمة المرور', okLabel: 'حفظ', html: '<div class="group"><div class="field"><label>الحالية</label><input type="password" name="cur" autocomplete="current-password"></div><div class="field"><label>الجديدة</label><input type="password" name="new" autocomplete="new-password" minlength="8"></div></div><div class="group-foot">٨ أحرف أو أكثر.</div>', onOk: (s) => api('POST', '/api/me/password', { current: s.querySelector('[name=cur]').value, password: s.querySelector('[name=new]').value }) });
       if (ok) toast('تغيّرت كلمة المرور ✓');
     }
+    if (a === 'pin') { if (await pinGate({ mode: 'reset', username: S.user.display_name, cancelable: true })) toast('تغيّر رمز الدخول ✓'); }
+    if (a === 'lock') { await api('POST', '/api/pin/lock', {}); await pinGate({ mode: 'unlock', username: S.user.display_name }); afterUnlock(); }
     if (a === 'recovery') {
       const r = await bottomSheet({ title: 'رقم استعادة جديد', okLabel: 'إنشاء', html: '<div class="group"><div class="field"><label>كلمة المرور</label><input type="password" name="p" autocomplete="current-password"></div></div><div class="group-foot">الرقم القديم يتوقف وتأخذ رقم جديد.</div>', onOk: (s) => api('POST', '/api/me/recovery', { password: s.querySelector('[name=p]').value }) });
       if (r) { await showRecovery(r.recoveryCode, true); showSettings(); }
@@ -1182,13 +1218,15 @@ async function showAdminUser(uid) {
     <div class="group">
       <button class="row icon-row" data-act="chat"><span class="ico" data-bg="#007aff">${ICON.chat}</span><span class="grow">الرسائل</span>${u.unread ? `<span class="unread">${u.unread}</span>` : ''}<span class="chev">‹</span></button>
       <button class="row icon-row" data-act="rename"><span class="ico" data-bg="#ff9500">✎</span><span class="grow">تغيير الاسم</span><span class="chev">‹</span></button>
+      <button class="row icon-row" data-act="newitem"><span class="ico" data-bg="#007aff">${ICON.plus}</span><span class="grow">صنف جديد له</span><span class="chev">‹</span></button>
       <button class="row icon-row" data-act="newpage"><span class="ico" data-bg="#34c759">${ICON.plus}</span><span class="grow">جلسة جديدة له</span><span class="chev">‹</span></button>
+      <button class="row icon-row" data-act="pinreset"><span class="ico" data-bg="#5856d6">${ICON.key}</span><span class="grow">مسح رمز الدخول (٦ أرقام)</span><span class="chev">‹</span></button>
       <button class="row icon-row" data-act="reset"><span class="ico" data-bg="#8e8e93">${ICON.key}</span><span class="grow">رقم استعادة جديد له</span><span class="chev">‹</span></button>
       <button class="row icon-row" data-act="toggle"><span class="ico" data-bg="#ff3b30">${u.disabled ? '✓' : '⏸'}</span><span class="grow ${u.disabled ? '' : 'danger-text'}">${u.disabled ? 'تفعيل الحساب' : 'إيقاف الحساب'}</span></button>
     </div>
     ${adminSummaryHtml(u.stats, { one: true })}
     <div class="group-title"><span>أصنافه</span><span>${d.items.length}</span></div>
-    <div class="group">${d.items.map((it) => `<button class="row icon-row uitem" data-page="${it.page_id}">
+    <div class="group">${d.items.map((it) => `<button class="row icon-row uitem" data-page="${it.page_id}" data-item="${it.id}">
         <span class="stripe-dot" data-bg="${esc(it.color)}"></span>
         <span class="grow"><div class="title">${esc(it.name)} <span class="sub">· ${esc(it.page_name)}</span></div>
           <div class="sub">سُجّل ${dateOf(it.created_at)} · ${it.timeline.finished ? `خلص في ${daysText(it.timeline.days)}` : `له ${daysText(it.timeline.days)}`}${it.seller ? ` · البائع ${esc(it.seller)}` : ''}</div>
@@ -1202,7 +1240,7 @@ async function showAdminUser(uid) {
   paint(app); watchScroll();
   app.onclick = async (e) => {
     const t = e.target.closest('[data-act],[data-page]'); if (!t) return;
-    if (t.dataset.page) return go(`#/s/${t.dataset.page}`);
+    if (t.dataset.page) return go(t.dataset.item ? `#/s/${t.dataset.page}/i/${t.dataset.item}` : `#/s/${t.dataset.page}`);
     const a = t.dataset.act;
     try {
       if (a === 'back') return go('#/admin');
@@ -1211,9 +1249,27 @@ async function showAdminUser(uid) {
         const name = await bottomSheet({ title: 'اسمه عندك', html: `<div class="group"><div class="field"><input name="n" maxlength="40" value="${esc(u.display_name)}"></div></div>`, onOk: (s) => s.querySelector('[name=n]').value.trim() || false });
         if (name) { await api('PATCH', `/api/admin/users/${u.id}`, { display_name: name }); showAdminUser(u.id); }
       }
+      if (a === 'newitem') {
+        // pick which of his sessions the item goes in (or make one), then open the new-item form there
+        let pid = d.pages.length ? await actionSheet('الصنف في أي جلسة؟', [...d.pages.map((pg) => ({ label: pg.name, value: pg.id })), { label: '+ جلسة جديدة', value: 'new' }]) : 'new';
+        if (!pid) return;
+        if (pid === 'new') {
+          const name = await bottomSheet({ title: 'جلسة جديدة له', html: '<div class="group"><div class="field"><input name="n" maxlength="60" placeholder="اسم الجلسة"></div></div>', onOk: (s) => s.querySelector('[name=n]').value.trim() || false });
+          if (!name) return;
+          pid = (await api('POST', '/api/pages', { name, user_id: u.id })).page.id;
+        }
+        go(`#/s/${pid}`);
+        for (let i = 0; i < 40 && S.page?.id !== pid; i++) await new Promise((r) => setTimeout(r, 50));
+        if (S.page?.id === pid) itemSheet(null);
+        return;
+      }
       if (a === 'newpage') {
         const name = await bottomSheet({ title: 'جلسة جديدة له', html: '<div class="group"><div class="field"><input name="n" maxlength="60" placeholder="اسم الجلسة"></div></div>', onOk: (s) => s.querySelector('[name=n]').value.trim() || false });
         if (name) { const r = await api('POST', '/api/pages', { name, user_id: u.id }); go(`#/s/${r.page.id}`); }
+      }
+      if (a === 'pinreset') {
+        if (!(await confirmSheet('يمسح رمز الدخول حقه. أول ما يفتح البرنامج يكتب كلمة المرور ويختار رمز جديد.', 'مسح الرمز'))) return;
+        await api('POST', `/api/admin/users/${u.id}/pin`, {}); toast('انمسح الرمز ✓');
       }
       if (a === 'reset') {
         if (!(await confirmSheet('رقم الاستعادة القديم يتوقف. تعطيه الرقم الجديد عشان يغيّر كلمة المرور بنفسه.', 'إنشاء رقم جديد'))) return;

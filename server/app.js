@@ -6,6 +6,8 @@ import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { openDb, tx, getSetting, setSetting } from './db.js';
+import { loadMasterKey, createVault } from './vault.js';
+import { sealedDb } from './sealdb.js';
 import {
   hashSecret, verifySecret, dummyVerify, randomToken, sha256, newRecoveryCode, normalizeRecovery,
   Firewall, isProbe, securityHeaders,
@@ -22,6 +24,7 @@ const THEMES = ['auto', 'light', 'dark', 'white', 'gray', 'metal', 'pearl'];
 const COLOR = /^#[0-9a-f]{6}$/i;
 const USERNAME = /^[\p{L}\p{N}_.-]{3,32}$/u;
 const DAY = 86_400_000;
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const safeEqual = (a, b) => { const x = Buffer.from(sha256(a)), y = Buffer.from(sha256(b)); return crypto.timingSafeEqual(x, y); };
 class HttpError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
@@ -89,17 +92,30 @@ export function createServer(opts = {}) {
   const fw = new Firewall();
   const files = loadStatic();
   const cookieName = cfg.https ? '__Host-sid' : 'sid';
-  const q = (sql) => db.prepare(sql);
+  // encryption at rest: every sealed column is encrypted on write and verified + decrypted on read
+  const keyFile = opts.keyFile ?? process.env.KEY_FILE ?? (cfg.dbFile === ':memory:' ? undefined : path.join(path.dirname(cfg.dbFile), 'daftar-lite.key'));
+  const vault = createVault(opts.masterKey ?? loadMasterKey({ keyFile }));
+  const sdb = sealedDb(db, vault);
+  // once only: encrypt a database from before encryption existed. After that, clear text in a sealed
+  // column can only mean someone edited the file, and it is reported instead of being trusted.
+  const anySealed = () => db.prepare("SELECT 1 FROM users WHERE display_name LIKE 'v1.%' UNION ALL SELECT 1 FROM pages WHERE name LIKE 'v1.%' UNION ALL SELECT 1 FROM entries WHERE note LIKE 'v1.%' LIMIT 1").get();
+  if (getSetting(db, 'sealed', '') !== 'v1' && !anySealed()) {
+    const sealed = sdb.sealLegacy();
+    if (sealed) console.log(`[vault] encrypted ${sealed} older rows`);
+  }
+  setSetting(db, 'sealed', 'v1');
+  const q = (sql) => sdb.prepare(sql);
 
   const log = (userId, action, detail = '') => q('INSERT INTO activity(user_id, action, detail, created_at) VALUES (?, ?, ?, ?)').run(userId, action, String(detail).slice(0, 300), Date.now());
 
   // ---------------------------------------------------------------- sessions
+  const PIN_IDLE = opts.pinIdleMs ?? 5 * 60_000;
   const LIMITS = { user: { idle: 7 * DAY, abs: 30 * DAY }, admin: { idle: DAY / 2, abs: 7 * DAY } };
   function startSession(res, user) {
     const token = randomToken();
     const csrf = randomToken(18);
     const now = Date.now();
-    q('INSERT INTO sessions(token_hash, user_id, csrf, created_at, last_seen) VALUES (?, ?, ?, ?, ?)').run(sha256(token), user.id, csrf, now, now);
+    q('INSERT INTO sessions(token_hash, user_id, csrf, created_at, last_seen, active_at) VALUES (?, ?, ?, ?, ?, ?)').run(sha256(token), user.id, csrf, now, now, now);
     const maxAge = Math.floor(LIMITS[user.role].abs / 1000);
     res.setHeader('Set-Cookie', `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${cfg.https ? '; Secure' : ''}`);
     return csrf;
@@ -109,7 +125,7 @@ export function createServer(opts = {}) {
     const m = (req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${cookieName.replace(/[-_]/g, '\\$&')}=([A-Za-z0-9_-]{20,100})`));
     if (!m) return null;
     const th = sha256(m[1]);
-    const s = q('SELECT s.*, u.username, u.display_name, u.role, u.currency, u.theme, u.disabled FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?').get(th);
+    const s = q('SELECT s.*, u.username, u.display_name, u.role, u.currency, u.theme, u.disabled, u.pin_hash FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?').get(th);
     if (!s) return null;
     const now = Date.now();
     const lim = LIMITS[s.role] || LIMITS.user;
@@ -118,7 +134,10 @@ export function createServer(opts = {}) {
       q('UPDATE sessions SET last_seen = ? WHERE token_hash = ?').run(now, th);
       q('UPDATE users SET last_seen_at = ? WHERE id = ?').run(now, s.user_id);
     }
-    return { tokenHash: th, csrf: s.csrf, user: { id: s.user_id, username: s.username, display_name: s.display_name, role: s.role, currency: s.currency, theme: s.theme } };
+    // the 6-digit lock: locked on request, or by itself after a few idle minutes
+    const locked = !!s.locked || now - s.active_at > PIN_IDLE;
+    if (locked && !s.locked) q('UPDATE sessions SET locked = 1 WHERE token_hash = ?').run(th);
+    return { tokenHash: th, csrf: s.csrf, locked, pin: !s.pin_hash ? 'setup' : locked ? 'locked' : 'open', pinFails: s.pin_fails, activeAt: s.active_at, user: { id: s.user_id, username: s.username, display_name: s.display_name, role: s.role, currency: s.currency, theme: s.theme } };
   }
 
   // ---------------------------------------------------------------- access helpers (every query is scoped)
@@ -154,14 +173,18 @@ export function createServer(opts = {}) {
 
   function pageSummary(p) {
     const items = q('SELECT id, split_pct FROM items WHERE page_id = ? AND deleted = 0').all(p.id);
-    const totals = pageTotals(items.map((it) => itemTotals(q('SELECT * FROM entries WHERE item_id = ? AND deleted = 0').all(it.id), { split: it.split_pct })));
+    const totals = pageTotals(items.map((it) => itemTotals(q('SELECT * FROM entries WHERE item_id = ? AND deleted = 0').all(it.id).filter(ok), { split: it.split_pct })));
     return { id: p.id, project_id: p.project_id ?? null, code: p.code, name: p.name, kind: p.kind, currency: p.currency, pinned: !!p.pinned, done: !!p.done, sort_order: p.sort_order, updated_at: p.updated_at, items: items.length, profit: totals.profit, due: totals.due };
   }
+  const ok = (row) => !row.tampered;
   function pageDetail(p) {
     const items = q('SELECT * FROM items WHERE page_id = ? AND deleted = 0 ORDER BY sort_order, id').all(p.id).map((it) => {
-      const entries = q('SELECT id, kind, person, qty, price, amount, note, source, created_at FROM entries WHERE item_id = ? AND deleted = 0 ORDER BY id').all(it.id);
-      const ledger = q('SELECT id, kind, amount, note, happened_at, created_at FROM ledger WHERE item_id = ? AND deleted = 0 ORDER BY happened_at, id').all(it.id);
-      return { ...it, entries, totals: itemTotals(entries, { split: it.split_pct }), ledger, ledgerTotals: ledgerTotals(ledger), timeline: itemTimeline(it.created_at, entries) };
+      // a line whose stored value was changed outside the app is never counted
+      const all = q('SELECT id, user_id, kind, person, qty, price, amount, note, op_date, source, created_at FROM entries WHERE item_id = ? AND deleted = 0 ORDER BY id').all(it.id);
+      const entries = all.filter(ok);
+      const allLedger = q('SELECT id, user_id, kind, amount, note, happened_at, created_at FROM ledger WHERE item_id = ? AND deleted = 0 ORDER BY happened_at, id').all(it.id);
+      const ledger = allLedger.filter(ok);
+      return { ...it, entries, tampered: all.length - entries.length + allLedger.length - ledger.length, totals: itemTotals(entries, { split: it.split_pct }), ledger, ledgerTotals: ledgerTotals(ledger), timeline: itemTimeline(it.created_at, entries) };
     });
     let sheet = {};
     try { sheet = JSON.parse(p.sheet || '{}'); } catch { sheet = {}; }
@@ -260,7 +283,64 @@ export function createServer(opts = {}) {
     return { ok: true };
   });
 
-  route('GET', '/api/me', ({ session }) => ({ user: session.user, csrf: session.csrf }));
+  route('GET', '/api/me', ({ session }) => (session.pin === 'open'
+    ? { user: session.user, csrf: session.csrf, pin: 'open' }
+    // behind the lock only the bare minimum is shown: no names, no numbers
+    : { user: { username: session.user.username, theme: session.user.theme }, csrf: session.csrf, pin: session.pin, needPassword: session.pin === 'locked' || session.locked }));
+
+  // ----- the 6-digit lock (separate from the login password)
+  const WEAK_PINS = new Set(['123456', '654321', '012345', '543210', '123123', '112233', '121212', '696969', '159753', '147258', '258369', '987654']);
+  const pinOk = (v) => {
+    const p = String(v ?? '').replace(/[٠-٩]/g, (c) => '٠١٢٣٤٥٦٧٨٩'.indexOf(c));
+    if (!/^\d{6}$/.test(p)) throw bad('الرمز لازم يكون ٦ أرقام', 'PIN_FORMAT');
+    if (/^(\d)\1{5}$/.test(p) || WEAK_PINS.has(p)) throw bad('الرمز سهل مرة، اختر أصعب', 'PIN_WEAK');
+    return p;
+  };
+  const openSession = (th) => q('UPDATE sessions SET locked = 0, pin_fails = 0, active_at = ? WHERE token_hash = ?').run(Date.now(), th);
+
+  route('POST', '/api/pin/set', async ({ me, session, body, ip }) => {
+    const pin = pinOk(body.pin);
+    // first time on an open session: just the PIN. Changing it, or setting it while locked ("forgot PIN"): the password too
+    if (session.pin !== 'setup' || session.locked) {
+      if (!fw.auth.hit(ip)) { fw.strike(ip, 2); throw new HttpError(429, 'SLOW_DOWN', 'محاولات كثيرة، جرّب بعد شوي'); }
+      const u = q('SELECT pass_hash FROM users WHERE id = ?').get(me.id);
+      if (!(await verifySecret(str(body.password, { max: 128 }), u.pass_hash))) {
+        fw.strike(ip);
+        const n = session.pinFails + 1;
+        if (n >= 5) { q('DELETE FROM sessions WHERE token_hash = ?').run(session.tokenHash); log(me.id, 'pin_out', 'خمس محاولات خاطئة'); throw new HttpError(401, 'AUTH', 'سجّل دخولك من جديد'); }
+        q('UPDATE sessions SET pin_fails = ? WHERE token_hash = ?').run(n, session.tokenHash);
+        throw new HttpError(401, 'BAD_LOGIN', 'كلمة المرور غلط');
+      }
+    }
+    q('UPDATE users SET pin_hash = ? WHERE id = ?').run(await hashSecret(pin), me.id);
+    // a new PIN signs out every other device
+    q('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').run(me.id, session.tokenHash);
+    openSession(session.tokenHash);
+    log(me.id, 'pin_set');
+    return { ok: true, user: session.user, csrf: session.csrf };
+  });
+
+  route('POST', '/api/pin/unlock', async ({ me, session, body, ip, res }) => {
+    if (session.pin === 'setup') throw new HttpError(428, 'PIN_SETUP', 'اختر رمز الدخول');
+    // no per-address limit here (the app asks for the PIN at every open): five wrong tries end the session instead
+    const u = q('SELECT pin_hash FROM users WHERE id = ?').get(me.id);
+    const p = String(body.pin ?? '');
+    if (!/^\d{6}$/.test(p) || !(await verifySecret(p, u.pin_hash))) {
+      fw.strike(ip);
+      const n = session.pinFails + 1;
+      if (n >= 5) { q('DELETE FROM sessions WHERE token_hash = ?').run(session.tokenHash); clearCookie(res); log(me.id, 'pin_out', 'خمس محاولات رمز خاطئة'); throw new HttpError(401, 'AUTH', 'خمس محاولات خاطئة، سجّل دخولك بكلمة المرور'); }
+      q('UPDATE sessions SET pin_fails = ? WHERE token_hash = ?').run(n, session.tokenHash);
+      throw new HttpError(401, 'BAD_PIN', `الرمز غلط، باقي ${5 - n} محاولات`);
+    }
+    openSession(session.tokenHash);
+    return { ok: true, user: session.user, csrf: session.csrf };
+  });
+
+  route('POST', '/api/pin/lock', ({ session }) => {
+    q('UPDATE sessions SET locked = 1 WHERE token_hash = ?').run(session.tokenHash);
+    return { ok: true };
+  });
+
 
   route('PATCH', '/api/me', ({ me, body }) => {
     if (body.theme !== undefined) { if (!THEMES.includes(body.theme)) throw bad('غير صالح'); q('UPDATE users SET theme = ? WHERE id = ?').run(body.theme, me.id); }
@@ -394,12 +474,12 @@ export function createServer(opts = {}) {
       if (s) { clean[k] = s; if (++n > 2000) throw bad('الجدول كبير جداً'); }
     }
     const meta = { cols: Math.min(Math.max(Number(body.cols) || 5, 2), 26), rows: Math.min(Math.max(Number(body.rows) || 20, 5), 300) };
-    const before = q('SELECT undo.data FROM undo WHERE user_id = ?').get(me.id);
-    let keep = false;
-    try { const d = JSON.parse(before?.data || '{}'); keep = d.t === 'sheet' && d.id === p.id && Date.now() - d.at < 4000; } catch { /* */ }
+    const before = q('SELECT user_id, data FROM undo WHERE user_id = ?').get(me.id);
+    let keep = false, d = {};
+    try { d = JSON.parse(before?.data || '{}'); keep = d.t === 'sheet' && d.id === p.id && Date.now() - d.at < 4000; } catch { /* */ }
     // typing in the sheet saves often: a burst of saves counts as one change, undone together
     if (!keep) setUndo(me, p.id, 'تعديل الجدول', { t: 'sheet', id: p.id, old: p.sheet, at: Date.now() });
-    else q('UPDATE undo SET data = json_set(data, \'$.at\', ?) WHERE user_id = ?').run(Date.now(), me.id);
+    else q('UPDATE undo SET data = ? WHERE user_id = ?').run(JSON.stringify({ ...d, at: Date.now() }), me.id);
     q('UPDATE pages SET sheet = ?, updated_at = ? WHERE id = ?').run(JSON.stringify({ ...meta, cells: clean }), Date.now(), p.id);
     return { ok: true };
   }, { limit: 256 * 1024 });
@@ -461,6 +541,8 @@ export function createServer(opts = {}) {
     if (kind === 'buy' || kind === 'sale') { f.qty = num(e.qty, { name: 'العدد', nullable: false, min: 0 }); f.price = num(e.price, { name: 'السعر', min: 0 }) ?? 0; }
     if (kind === 'pay' || kind === 'expense') f.amount = num(e.amount, { name: 'المبلغ', nullable: false, min: 0 });
     if (kind === 'note' && !f.note) throw bad('الملاحظة فاضية');
+    // the day it happened (optional): can be set or corrected later
+    f.op_date = e.op_date && DATE.test(String(e.op_date)) && !Number.isNaN(Date.parse(e.op_date)) ? String(e.op_date) : null;
     return f;
   };
 
@@ -471,8 +553,8 @@ export function createServer(opts = {}) {
     const source = body.source === 'voice' ? 'voice' : 'text';
     const rows = list.map(entryFields);
     const now = Date.now();
-    const ids = tx(db, () => rows.map((f) => Number(q('INSERT INTO entries(item_id, user_id, kind, person, qty, price, amount, note, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(it.id, it.user_id, f.kind, f.person, f.qty, f.price, f.amount, f.note, source, now).lastInsertRowid)));
+    const ids = tx(db, () => rows.map((f) => Number(q('INSERT INTO entries(item_id, user_id, kind, person, qty, price, amount, note, op_date, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(it.id, it.user_id, f.kind, f.person, f.qty, f.price, f.amount, f.note, f.op_date, source, now).lastInsertRowid)));
     setUndo(me, it.page_id, `إضافة ${rows.length > 1 ? `${rows.length} سطور` : 'سطر'} في «${it.name}»`, { t: 'entries_add', ids });
     touchPage(it.page_id);
     log(it.user_id, 'entry_new', `${it.name}: ${rows.length} سطر${source === 'voice' ? ' (صوت)' : ''}`);
@@ -482,7 +564,7 @@ export function createServer(opts = {}) {
   route('PATCH', '/api/entries/:id', ({ me, params, body }) => {
     const e = entryFor(me, params.id);
     const f = entryFields({ ...e, ...body });
-    q('UPDATE entries SET kind = ?, person = ?, qty = ?, price = ?, amount = ?, note = ? WHERE id = ?').run(f.kind, f.person, f.qty, f.price, f.amount, f.note, e.id);
+    q('UPDATE entries SET kind = ?, person = ?, qty = ?, price = ?, amount = ?, note = ?, op_date = ? WHERE id = ?').run(f.kind, f.person, f.qty, f.price, f.amount, f.note, f.op_date, e.id);
     setUndo(me, null, 'تعديل سطر', { t: 'entry_edit', id: e.id, old: e });
     return { ok: true };
   });
@@ -579,7 +661,7 @@ export function createServer(opts = {}) {
       switch (d.t) {
         case 'entries_add': for (const eid of d.ids) { const e = mine('entries', eid); pageId = rowOf('items', e.item_id).page_id; q('UPDATE entries SET deleted = 1 WHERE id = ?').run(eid); } break;
         case 'entry_del': { const e = mine('entries', d.id); pageId = rowOf('items', e.item_id).page_id; q('UPDATE entries SET deleted = 0 WHERE id = ?').run(d.id); break; }
-        case 'entry_edit': { const e = mine('entries', d.id); pageId = rowOf('items', e.item_id).page_id; const o = d.old; q('UPDATE entries SET kind = ?, person = ?, qty = ?, price = ?, amount = ?, note = ? WHERE id = ?').run(o.kind, o.person, o.qty, o.price, o.amount, o.note, d.id); break; }
+        case 'entry_edit': { const e = mine('entries', d.id); pageId = rowOf('items', e.item_id).page_id; const o = d.old; q('UPDATE entries SET kind = ?, person = ?, qty = ?, price = ?, amount = ?, note = ?, op_date = ? WHERE id = ?').run(o.kind, o.person, o.qty, o.price, o.amount, o.note, o.op_date ?? null, d.id); break; }
         case 'item_add': mine('items', d.id); q('UPDATE items SET deleted = 1 WHERE id = ?').run(d.id); break;
         case 'item_del': mine('items', d.id); q('UPDATE items SET deleted = 0 WHERE id = ?').run(d.id); break;
         case 'item_edit': { mine('items', d.id); const o = d.old; q('UPDATE items SET name = ?, color = ?, unit = ?, buy_price = ?, sell_price = ?, split_pct = ?, seller = ?, notes = ? WHERE id = ?').run(o.name, o.color, o.unit, o.buy_price, o.sell_price, o.split_pct ?? null, o.seller ?? '', o.notes, d.id); break; }
@@ -620,11 +702,11 @@ export function createServer(opts = {}) {
   // ----- admin
   /** Every item of one user, with its totals: what they put in, sold, have left, earned. */
   function userItems(uid) {
-    return q(`SELECT i.id, i.name, i.unit, i.color, i.split_pct, i.seller, i.created_at, i.page_id, p.name page_name, p.currency
+    return q(`SELECT i.id, i.name, i.unit, i.color, i.split_pct, i.seller, i.created_at, i.page_id, p.name AS page_name, p.currency
               FROM items i JOIN pages p ON p.id = i.page_id WHERE i.user_id = ? AND i.deleted = 0 AND p.deleted = 0 ORDER BY i.created_at DESC`).all(uid).map((it) => {
-      const entries = q('SELECT kind, qty, price, amount, person, created_at FROM entries WHERE item_id = ? AND deleted = 0').all(it.id);
+      const entries = q('SELECT id, user_id, kind, qty, price, amount, person, created_at FROM entries WHERE item_id = ? AND deleted = 0').all(it.id).filter(ok);
       const t = itemTotals(entries, { split: it.split_pct });
-      const lt = ledgerTotals(q('SELECT kind, amount FROM ledger WHERE item_id = ? AND deleted = 0').all(it.id));
+      const lt = ledgerTotals(q('SELECT id, user_id, kind, amount FROM ledger WHERE item_id = ? AND deleted = 0').all(it.id).filter(ok));
       return {
         ...it, boughtQty: t.boughtQty, soldQty: t.soldQty, remainingQty: t.remainingQty, capital: t.capital, soldValue: t.soldValue,
         paid: t.paid, due: t.due, profit: t.profit, sellerLeft: lt.left, timeline: itemTimeline(it.created_at, entries),
@@ -726,6 +808,16 @@ export function createServer(opts = {}) {
     return { registration: getSetting(db, 'registration_open', '1') === '1' };
   }, { admin: true });
 
+  const PIN_FREE = new Set(['GET /api/me', 'POST /api/logout', 'POST /api/pin/set', 'POST /api/pin/unlock', 'POST /api/pin/lock']);
+
+  route('POST', '/api/admin/users/:id/pin', ({ me, params }) => {
+    const u = userOr404(params.id);
+    q('UPDATE users SET pin_hash = NULL WHERE id = ?').run(u.id);
+    q('UPDATE sessions SET locked = 1 WHERE user_id = ?').run(u.id);
+    log(me.id, 'admin_pin_reset', u.username);
+    return { ok: true };
+  }, { admin: true });
+
   // ---------------------------------------------------------------- request handling
   function send(req, res, status, obj) {
     const body = Buffer.from(JSON.stringify(obj));
@@ -810,6 +902,11 @@ export function createServer(opts = {}) {
         session = readSession(req);
         if (!session) { clearCookie(res); throw new HttpError(401, 'AUTH', 'سجّل دخولك'); }
         if (mutating && req.headers['x-csrf'] !== session.csrf) { fw.strike(ip, 2); throw new HttpError(403, 'CSRF', 'انتهت الجلسة، حدّث الصفحة'); }
+        if (!PIN_FREE.has(`${r.method} ${pathname}`)) {
+          if (session.pin === 'setup') throw new HttpError(428, 'PIN_SETUP', 'اختر رمز الدخول');
+          if (session.pin === 'locked') throw new HttpError(423, 'PIN_LOCKED', 'البرنامج مقفل');
+          if (pathname !== '/api/unread' && Date.now() - session.activeAt > 15_000) q('UPDATE sessions SET active_at = ? WHERE token_hash = ?').run(Date.now(), session.tokenHash);
+        }
         if (r.admin && session.user.role !== 'admin') { fw.strike(ip, 3); throw NOT_FOUND(); }
       }
       const body = mutating ? await readBody(req, r.limit) : {};

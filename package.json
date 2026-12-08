@@ -1,6 +1,6 @@
 {
   "name": "daftar-lite",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "دفتر لايت — دفتر أصناف وحسابات بسيط وسريع للجوال",
   "private": true,
   "type": "module",

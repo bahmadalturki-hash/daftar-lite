@@ -13,6 +13,8 @@ async function boot() {
       const sc = res.headers.get('set-cookie'); if (sc) cookie = sc.split(';')[0];
       const j = await res.json().catch(() => ({}));
       if (j.csrf) csrf = j.csrf;
+      // every account must pick a 6-digit PIN before touching data: do it once, then repeat the call
+      if (res.status === 428 && j.error?.code === 'PIN_SETUP' && !extra.noPin) { await call('POST', '/api/pin/set', { pin: '246810' }); return call(method, path, body, { ...extra, noPin: true }); }
       return { status: res.status, body: j };
     };
     return { call, get csrf() { return csrf; }, set csrf(v) { csrf = v; } };

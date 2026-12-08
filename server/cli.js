@@ -3,10 +3,15 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb } from './db.js';
+import { loadMasterKey, createVault } from './vault.js';
+import { sealedDb } from './sealdb.js';
 import { hashSecret, newRecoveryCode, normalizeRecovery } from './security.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const db = openDb(process.env.DB_FILE || path.join(__dirname, '..', 'data', 'daftar-lite.db'));
+const dbFile = process.env.DB_FILE || path.join(__dirname, '..', 'data', 'daftar-lite.db');
+const raw = openDb(dbFile);
+// names are stored encrypted, with the same key the server uses
+const db = sealedDb(raw, createVault(loadMasterKey({ keyFile: process.env.KEY_FILE || path.join(path.dirname(dbFile), 'daftar-lite.key') })));
 const [cmd, username, password] = process.argv.slice(2);
 if (!username || !password || password.length < 8) { console.error('usage: <command> <username> <password (8+ chars)>'); process.exit(1); }
 const code = newRecoveryCode();

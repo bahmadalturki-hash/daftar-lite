@@ -145,6 +145,11 @@ CREATE INDEX IF NOT EXISTS ledger_item ON ledger(item_id, deleted);
 const MIGRATIONS = [
   ['items', 'split_pct', 'REAL'],
   ['items', 'seller', "TEXT NOT NULL DEFAULT ''"],
+  ['entries', 'op_date', 'TEXT'],
+  ['users', 'pin_hash', 'TEXT'],
+  ['sessions', 'locked', 'INTEGER NOT NULL DEFAULT 0'],
+  ['sessions', 'pin_fails', 'INTEGER NOT NULL DEFAULT 0'],
+  ['sessions', 'active_at', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 export function openDb(file) {
