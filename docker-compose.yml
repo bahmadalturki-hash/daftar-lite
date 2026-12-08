@@ -1,0 +1,30 @@
+# Behind the Traefik already running on the VPS (same setup as Daftar). Change the host name before use.
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    mem_limit: 256m
+    pids_limit: 100
+    environment:
+      COOKIE_SECURE: "true"
+      TRUST_PROXY: "true"
+      ALLOWED_HOSTS: "${APP_HOST}"
+      SETUP_CODE: "${SETUP_CODE}"
+    volumes:
+      - data:/data
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.daftarlite.rule=Host(`${APP_HOST}`)
+      - traefik.http.routers.daftarlite.entrypoints=websecure
+      - traefik.http.routers.daftarlite.tls=true
+      - traefik.http.routers.daftarlite.tls.certresolver=letsencrypt
+      - traefik.http.routers.daftarlite.middlewares=daftarlite-rl
+      - traefik.http.middlewares.daftarlite-rl.ratelimit.average=30
+      - traefik.http.middlewares.daftarlite-rl.ratelimit.burst=60
+      - traefik.http.services.daftarlite.loadbalancer.server.port=3000
+volumes:
+  data:

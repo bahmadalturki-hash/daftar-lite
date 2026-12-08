@@ -1,0 +1,14 @@
+{
+  "name": "daftar-lite",
+  "version": "1.0.0",
+  "description": "دفتر لايت — دفتر أصناف وحسابات بسيط وسريع للجوال",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.js",
+    "create-admin": "node --disable-warning=ExperimentalWarning server/cli.js create-admin",
+    "reset-password": "node --disable-warning=ExperimentalWarning server/cli.js reset-password",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.js"
+  }
+}
