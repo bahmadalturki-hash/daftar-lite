@@ -570,3 +570,12 @@ html.locked #app { visibility: hidden; }
 html.shield #app, html.shield .sheet, html.shield .backdrop { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { .dots.shake { animation: none; } }
 
+
+/* ---------- show / hide password */
+.eye { flex: none; width: 44px; height: 44px; margin-inline-end: -10px; display: grid; place-items: center; color: var(--label2); border-radius: 50%; }
+.eye svg { width: 22px; height: 22px; }
+.eye:active { opacity: .5; }
+.eye[aria-pressed="true"] { color: var(--tint); }
+.lock-pass { position: relative; }
+.lock-pass .eye { position: absolute; top: 3px; inset-inline-end: 12px; margin: 0; }
+.lock-pass input { padding-inline: 48px; }

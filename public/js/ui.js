@@ -146,3 +146,30 @@ export function makeSortable(list, onDone) {
     handle.addEventListener('pointercancel', up);
   });
 }
+
+// ------------------------------------------------------------------ show / hide password
+// Every password box gets an eye button beside it, wherever it appears (login, first run, settings, lock screen).
+const EYE = P('<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>');
+const EYE_OFF = P('<path d="M3 3l18 18"/><path d="M10.6 5.1A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.2 4M6.5 6.6C3.6 8.5 2 12 2 12s3.6 7 10 7c1.6 0 3-.4 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>');
+function addEye(input) {
+  if (input.dataset.eye) return;
+  input.dataset.eye = '1';
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'eye'; b.innerHTML = EYE;
+  b.setAttribute('aria-label', 'إظهار كلمة المرور'); b.setAttribute('aria-pressed', 'false');
+  b.addEventListener('click', () => {
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    b.innerHTML = show ? EYE_OFF : EYE;
+    b.setAttribute('aria-pressed', String(show));
+    b.setAttribute('aria-label', show ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور');
+    input.focus();
+  });
+  input.after(b);
+}
+const scanEyes = (root) => { if (root.querySelectorAll) root.querySelectorAll('input[type="password"]').forEach(addEye); };
+if (typeof document !== 'undefined') {
+  new MutationObserver((list) => { for (const m of list) m.addedNodes.forEach((n) => { if (n.nodeType === 1) { if (n.matches?.('input[type="password"]')) addEye(n); scanEyes(n); } }); })
+    .observe(document.documentElement, { childList: true, subtree: true });
+  scanEyes(document);
+}
