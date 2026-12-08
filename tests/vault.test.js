@@ -46,7 +46,7 @@ test('data is encrypted on disk; edits and swaps in the file are caught', async 
     await call('POST', `/api/items/${itemId}/entries`, { entries: [{ kind: 'buy', qty: 10, price: 40 }, { kind: 'sale', person: 'خالد', qty: 4, price: 70 }] });
   });
   assert.ok(fs.existsSync(path.join(dir, 'daftar-lite.key')), 'key file created next to the database');
-  assert.equal(fs.statSync(path.join(dir, 'daftar-lite.key')).mode & 0o777, 0o600);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'daftar-lite.key')).mode & 0o777, 0o600); // Windows has no Unix file modes
   const raw = new DatabaseSync(dbFile);
   const blob = JSON.stringify([raw.prepare('SELECT * FROM pages').all(), raw.prepare('SELECT * FROM items').all(), raw.prepare('SELECT * FROM entries').all()]);
   for (const secret of ['سري', 'تمر', 'خالد', '"qty":10']) assert.ok(!blob.includes(secret), `"${secret}" must not be in the file`);
