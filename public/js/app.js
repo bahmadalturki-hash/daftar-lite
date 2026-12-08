@@ -63,6 +63,7 @@ const THEMES = [
   { k: 'pearl', label: 'لؤلؤي', sub: 'يلمع بألوان' },
 ];
 const SKINS = new Set(['white', 'gray', 'metal', 'pearl']);
+const BAR_COLOR = { light: '#f2f2f7', dark: '#000000', white: '#ffffff', gray: '#e3e5e9', metal: '#1b1e23', pearl: '#f7f0fd' };
 const media = window.matchMedia('(prefers-color-scheme: dark)');
 function applyTheme() {
   const pref = S.user?.theme || localStorage.getItem('theme') || 'auto';
@@ -70,6 +71,8 @@ function applyTheme() {
   const root = document.documentElement;
   root.dataset.theme = dark ? 'dark' : 'light';
   if (SKINS.has(pref)) root.dataset.skin = pref; else delete root.dataset.skin;
+  // the phone's status bar takes the colour of the theme
+  document.querySelectorAll('meta[name="theme-color"]').forEach((m) => { m.content = BAR_COLOR[pref] || (m.media.includes('dark') ? '#000000' : '#f2f2f7'); });
 }
 media.addEventListener?.('change', applyTheme);
 applyTheme();
@@ -1093,7 +1096,7 @@ function showSettings() {
   app.innerHTML = navBar({ left: menuBtn(), large: 'الإعدادات' }) + `<div class="content">
     <div class="group"><div class="row icon-row"><span class="avatar big">${esc((u.display_name || u.username).slice(0, 1))}</span><span class="grow"><div class="title"><b>${esc(u.display_name || u.username)}</b></div><div class="sub">@${esc(u.username)}${u.role === 'admin' ? ' · المدير' : ''}</div></span></div></div>
     <div class="group-title">المظهر</div>
-    <div class="themes" id="theme">${THEMES.map((t) => `<button data-theme="${t.k}" class="theme-card${(u.theme || 'auto') === t.k ? ' on' : ''}"><span class="swatch-t t-${t.k}"></span><b>${t.label}</b>${t.sub ? `<small>${t.sub}</small>` : ''}</button>`).join('')}</div>
+    <div class="themes" id="theme">${THEMES.map((t) => `<button data-theme="${t.k}" class="theme-card${(u.theme || 'auto') === t.k ? ' on' : ''}"><span class="swatch-t t-${t.k}" aria-hidden="true"><i></i><i></i><i></i></span><b>${t.label}</b>${t.sub ? `<small>${t.sub}</small>` : ''}</button>`).join('')}</div>
     <div class="group-title">العملة الافتراضية للجلسات الجديدة</div>
     <div class="group"><div class="field"><select id="cur">${Object.entries(CURRENCIES).map(([k, v]) => `<option value="${k}"${k === u.currency ? ' selected' : ''}>${esc(v.label)} — ${esc(v.sym)}</option>`).join('')}</select></div></div>
     <div class="group-title">الأمان</div>
