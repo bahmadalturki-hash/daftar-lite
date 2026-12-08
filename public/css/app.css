@@ -585,4 +585,4 @@ html.shield #app, html.shield .sheet, html.shield .backdrop { visibility: hidden
 input, textarea, select { font-size: max(16px, 1em) !important; }
 html { touch-action: manipulation; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overflow-x: clip; }
 body { overflow-x: clip; max-width: 100%; }
-img, svg, video, canvas, table { max-width: 100%; }
+img, video { max-width: 100%; }
