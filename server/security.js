@@ -62,7 +62,7 @@ export class Limiter {
 
 export class Firewall {
   constructor() {
-    this.bans = new Map();                                   // ip → banned-until (ms)
+    this.bans = new Map();                                   // anonymous visitor tag (never the IP) → banned-until (ms)
     this.general = new Limiter(240, 60_000);                 // any request: 240 / minute / IP
     this.auth = new Limiter(10, 15 * 60_000);                // login/register: 10 / 15 min / IP
     this.recover = new Limiter(5, 60 * 60_000);              // recovery attempts: 5 / hour / IP

@@ -845,12 +845,17 @@ export function createServer(opts = {}) {
     });
   }
 
+  // Privacy: the visitor's IP address is never stored, logged or kept. It is turned at once into a one-way tag
+  // (HMAC with a random key that lives only in memory and changes on every restart), and only that tag is used
+  // by the in-memory rate limiter. Nothing about it is written to the database, the logs or the disk.
+  const IP_TAG_KEY = crypto.randomBytes(32);
   function clientIp(req) {
+    let raw = req.socket.remoteAddress || '';
     if (cfg.trustProxy) {
       const xff = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean);
-      if (xff.length) return xff[xff.length - 1];
+      if (xff.length) raw = xff[xff.length - 1];
     }
-    return req.socket.remoteAddress || 'unknown';
+    return crypto.createHmac('sha256', IP_TAG_KEY).update(raw).digest('base64url').slice(0, 22);
   }
 
   function serveStatic(req, res, pathname) {
