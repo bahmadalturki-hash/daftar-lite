@@ -1,4 +1,4 @@
-/* دفتر لايت — iOS-style, light & dark. System fonts only (SF Arabic on iPhone): nothing loads from outside. */
+/* دفتر ليو بيتا — iOS-style, light & dark. System fonts only (SF Arabic on iPhone): nothing loads from outside. */
 :root {
   --bg: #f2f2f7; --bg2: #ffffff; --bg3: #f2f2f7; --fill: rgba(118,118,128,.12); --fill2: rgba(118,118,128,.2);
   --label: #000; --label2: rgba(60,60,67,.6); --label3: rgba(60,60,67,.3); --sep: rgba(60,60,67,.29);

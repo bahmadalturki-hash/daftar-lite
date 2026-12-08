@@ -135,7 +135,7 @@ function renderAuth(mode = 'login', extra = {}) {
   const tabs = [['login', 'دخول'], ...(S.config?.registration ? [['register', 'حساب جديد']] : []), ['recover', 'نسيت كلمة المرور']];
   app.innerHTML = `<div class="auth">
     <img class="logo" src="/icon-192.png" alt="">
-    <h1>دفتر</h1>
+    <h1>دفتر ليو بيتا</h1>
     <p class="lead">${first ? `أول دخول: اختر كلمة المرور للمدير <b>${esc(adminName)}</b>` : mode === 'recover' ? 'اكتب رقم الاستعادة اللي عطيناك إياه' : 'اسم المستخدم وكلمة المرور، وبس'}</p>
     ${first ? '' : `<div class="seg" id="authTabs">${tabs.map(([k, l]) => `<button data-mode="${k}" class="${k === mode ? 'on' : ''}">${l}</button>`).join('')}</div>`}
     <form id="authForm" autocomplete="on">
@@ -1113,7 +1113,7 @@ function showSettings() {
     <div class="group"><div class="row"><span class="grow sub wrap">ما نطلب إيميل ولا جوال، وما نشوف موقعك، وما فيه تتبّع ولا إعلانات ولا خدمات خارجية. المايك يشتغل بس لما تضغطه، والكلام يتحوّل لنص بخدمة الإملاء في جوالك.</span></div></div>
     <div class="group-title"></div>
     <div class="group"><button class="row center danger" data-act="logout">تسجيل الخروج</button></div>
-    <div class="group-foot center">دفتر لايت ١.١</div>
+    <div class="group-foot center">دفتر ليو بيتا ١.٢</div>
   </div>`;
   paint(app); watchScroll();
   $('#theme').addEventListener('click', async (e) => {
