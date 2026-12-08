@@ -177,7 +177,7 @@ function showRecovery(code, renewed) {
     app.innerHTML = `<div class="auth">
       <div class="large-title centered">🔑</div>
       <h1>${renewed ? 'رقم استعادة جديد' : 'رقم الاستعادة'}</h1>
-      <p class="lead">اكتبه في ورقة أو احفظه في مكان آمن. ما راح يظهر مرة ثانية.</p>
+      <p class="lead">دوّنه الحين في النوتة أو في أي مكان عندك. <b>ما فيه أي طريقة ثانية لاسترجاع الحساب</b>، والرقم ما راح يظهر مرة ثانية.</p>
       <div class="code-box">${esc(code)}</div>
       <div class="note-box">لو نسيت كلمة المرور: اختر «نسيت كلمة المرور» واكتب هذا الرقم. ${renewed ? 'الرقم القديم ما عاد يشتغل.' : ''}</div>
       <button class="btn" id="saved">حفظته ✓</button>
