@@ -877,7 +877,9 @@ export function createServer(opts = {}) {
     if (fw.isBanned(ip)) { res.statusCode = 403; res.setHeader('Connection', 'close'); return res.end(); }
     if (!fw.general.hit(ip)) { fw.strike(ip); res.statusCode = 429; res.setHeader('Retry-After', '60'); return res.end(); }
     const host = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
-    if (cfg.allowedHosts.length && !cfg.allowedHosts.includes(host)) { res.statusCode = 421; return res.end(); }
+    // the container's own health check calls 127.0.0.1 from inside: allowed only from the loopback address itself
+    const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress) && ['127.0.0.1', 'localhost'].includes(host);
+    if (cfg.allowedHosts.length && !cfg.allowedHosts.includes(host) && !local) { res.statusCode = 421; return res.end(); }
     if (!['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) { fw.strike(ip); res.statusCode = 405; return res.end(); }
     if ((req.url || '').length > 2048) { fw.strike(ip); res.statusCode = 414; return res.end(); }
     let url;
