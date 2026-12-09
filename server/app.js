@@ -625,6 +625,27 @@ export function createServer(opts = {}) {
     return { ok: true };
   });
 
+  // ----- a person's own notes («ملاحظاتي»)
+  const myNotes = (uid) => q('SELECT id, user_id, body, created_at, edited_at FROM user_notes WHERE user_id = ? ORDER BY COALESCE(edited_at, created_at) DESC, id DESC LIMIT 500').all(uid)
+    .filter(ok).map((n) => ({ id: n.id, body: n.body, created_at: n.created_at, edited_at: n.edited_at }));
+  const myNote = (me, nid) => { const n = q('SELECT id, user_id FROM user_notes WHERE id = ?').get(id(nid)); if (!n || n.user_id !== me.id) throw NOT_FOUND(); return n; };
+  route('GET', '/api/mynotes', ({ me }) => ({ notes: myNotes(me.id) }));
+  route('POST', '/api/mynotes', ({ me, body }) => {
+    if (q('SELECT COUNT(*) n FROM user_notes WHERE user_id = ?').get(me.id).n >= 500) throw new HttpError(400, 'TOO_MANY', 'الملاحظات كثيرة، احذف منها');
+    q('INSERT INTO user_notes(user_id, body, created_at) VALUES (?, ?, ?)').run(me.id, str(body.body, { min: 1, max: 4000, name: 'الملاحظة' }), Date.now());
+    return { notes: myNotes(me.id) };
+  });
+  route('PATCH', '/api/mynotes/:id', ({ me, params, body }) => {
+    const n = myNote(me, params.id);
+    q('UPDATE user_notes SET body = ?, edited_at = ? WHERE id = ?').run(str(body.body, { min: 1, max: 4000, name: 'الملاحظة' }), Date.now(), n.id);
+    return { notes: myNotes(me.id) };
+  });
+  route('DELETE', '/api/mynotes/:id', ({ me, params }) => {
+    const n = myNote(me, params.id);
+    q('DELETE FROM user_notes WHERE id = ?').run(n.id);
+    return { notes: myNotes(me.id) };
+  });
+
   // ----- notes (the «الكلام» stream of a session)
   function noteFor(me, nid) {
     const n = q('SELECT n.* FROM notes n JOIN pages p ON p.id = n.page_id WHERE n.id = ? AND n.deleted = 0 AND p.deleted = 0').get(id(nid));
@@ -799,6 +820,7 @@ export function createServer(opts = {}) {
       pages: q('SELECT * FROM pages WHERE user_id = ? AND deleted = 0 ORDER BY pinned DESC, done ASC, sort_order, id DESC').all(u.id).map(pageSummary),
       projects: q('SELECT id, name FROM projects WHERE user_id = ? ORDER BY sort_order, id').all(u.id),
       items: userItems(u.id),
+      notes: myNotes(u.id),
       activity: q('SELECT action, detail, created_at FROM activity WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(u.id),
     };
   }, { admin: true });

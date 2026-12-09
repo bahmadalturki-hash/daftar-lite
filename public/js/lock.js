@@ -1,6 +1,7 @@
 // The 6-digit lock screen: asked every time the app is opened or comes back from the background.
 // It is separate from the login password; the server refuses every data request until it is entered.
 import { $, esc, api, getCsrf } from './ui.js';
+import { T } from './i18n.js';
 
 let open = null; // the lock screen currently shown, if any
 
@@ -27,13 +28,13 @@ export function pinGate({ mode = 'unlock', needPassword = false, username = '', 
   const askPassword = mode === 'reset' || (mode === 'setup' && needPassword);
 
   const titles = {
-    unlock: 'اكتب رمز الدخول',
-    new: mode === 'reset' ? 'اختر رمز جديد' : 'اختر رمز من ٦ أرقام',
-    confirm: 'أعد كتابة الرمز',
+    unlock: T('اكتب رمز الدخول'),
+    new: mode === 'reset' ? T('اختر رمز جديد') : T('اختر رمز من ٦ أرقام'),
+    confirm: T('أعد كتابة الرمز'),
   };
   const subs = {
-    unlock: username ? `أهلاً ${esc(username)}` : '',
-    new: 'يُطلب كل ما تفتح البرنامج. غير كلمة المرور.',
+    unlock: username ? `${T('أهلاً')} ${esc(username)}` : '',
+    new: T('يُطلب كل ما تفتح البرنامج. غير كلمة المرور.'),
     confirm: '',
   };
 
@@ -42,14 +43,14 @@ export function pinGate({ mode = 'unlock', needPassword = false, username = '', 
       <div class="lock-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div>
       <h2>${titles[step]}</h2>
       <p class="lock-sub">${subs[step]}</p>
-      ${askPassword && step === 'new' && !password ? `<form class="lock-pass"><input type="password" name="p" placeholder="كلمة المرور" autocomplete="current-password" maxlength="128" required><button class="btn">متابعة</button></form>` : `
-      <div class="dots${shake ? ' shake' : ''}" aria-label="${pin.length} من ٦">${[0, 1, 2, 3, 4, 5].map((i) => `<i class="${i < pin.length ? 'on' : ''}"></i>`).join('')}</div>
+      ${askPassword && step === 'new' && !password ? `<form class="lock-pass"><input type="password" name="p" placeholder="${T('كلمة المرور')}" autocomplete="current-password" maxlength="128" required><button class="btn">${T('متابعة')}</button></form>` : `
+      <div class="dots${shake ? ' shake' : ''}" aria-label="${pin.length} ${T('من ٦')}">${[0, 1, 2, 3, 4, 5].map((i) => `<i class="${i < pin.length ? 'on' : ''}"></i>`).join('')}</div>
       <p class="lock-err">${esc(msg)}</p>
       <div class="pad">${KEYS.map((k) => k === 'forgot'
-        ? (step === 'unlock' ? '<button class="k txt" data-k="forgot">نسيت؟</button>' : '<span></span>')
-        : k === 'del' ? '<button class="k txt" data-k="del" aria-label="مسح">⌫</button>'
+        ? (step === 'unlock' ? `<button class="k txt" data-k="forgot">${T('نسيت؟')}</button>` : '<span></span>')
+        : k === 'del' ? `<button class="k txt" data-k="del" aria-label="${T('مسح')}">⌫</button>`
         : `<button class="k" data-k="${k}">${k}</button>`).join('')}</div>`}
-      ${cancelable ? '<button class="lock-out" data-cancel>إلغاء</button>' : '<button class="lock-out" data-out>تسجيل خروج</button>'}
+      ${cancelable ? `<button class="lock-out" data-cancel>${T('إلغاء')}</button>` : `<button class="lock-out" data-out>${T('تسجيل خروج')}</button>`}
     </div>`;
     const form = el.querySelector('.lock-pass');
     if (form) {
@@ -66,7 +67,7 @@ export function pinGate({ mode = 'unlock', needPassword = false, username = '', 
         return done();
       }
       if (step === 'new') { first = pin; pin = ''; step = 'confirm'; busy = false; return render(); }
-      if (pin !== first) { pin = ''; first = ''; step = 'new'; busy = false; return render('الرمزين مو نفس بعض', true); }
+      if (pin !== first) { pin = ''; first = ''; step = 'new'; busy = false; return render(T('الرمزين مو نفس بعض'), true); }
       await api('POST', '/api/pin/set', { pin, ...(askPassword ? { password } : {}) });
       return done();
     } catch (err) {

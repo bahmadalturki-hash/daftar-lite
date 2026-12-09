@@ -84,3 +84,54 @@ test('numbers the way Jeddah says them', () => {
   assert.deepEqual([pay.kind, pay.amount], ['pay', 800]);
   assert.equal(parseEntry('ما احد دفع')[0].kind, 'note', '«احد» alone is a word, not a number');
 });
+
+test('my notes: several per person, edit time, private to the owner, readable by the admin', async () => {
+  const { server, client } = await boot();
+  try {
+    const admin = client(), u1 = client(), u2 = client();
+    await admin.call('POST', '/api/register', { username: 'Admin', password: 'password1' });
+    const id1 = (await u1.call('POST', '/api/register', { username: 'ali', password: 'password1' })).body.user.id;
+    await u2.call('POST', '/api/register', { username: 'omar', password: 'password1' });
+    await u1.call('POST', '/api/mynotes', { body: 'الأولى' });
+    const two = (await u1.call('POST', '/api/mynotes', { body: 'الثانية' })).body.notes;
+    assert.equal(two.length, 2);
+    assert.equal(two[0].edited_at, null);
+    const first = two.find((n) => n.body === 'الأولى');
+    const after = (await u1.call('PATCH', `/api/mynotes/${first.id}`, { body: 'الأولى معدلة' })).body.notes;
+    assert.equal(after[0].body, 'الأولى معدلة', 'the note edited last comes first');
+    assert.ok(after[0].edited_at >= after[0].created_at);
+    assert.equal((await u2.call('GET', '/api/mynotes')).body.notes.length, 0);
+    assert.equal((await u2.call('PATCH', `/api/mynotes/${first.id}`, { body: 'x' })).status, 404);
+    assert.equal((await u2.call('DELETE', `/api/mynotes/${first.id}`)).status, 404);
+    assert.deepEqual((await admin.call('GET', `/api/admin/users/${id1}`)).body.notes.map((n) => n.body), ['الأولى معدلة', 'الثانية']);
+    assert.match(server.db.prepare('SELECT body FROM user_notes WHERE id = ?').get(first.id).body, /^v1\.user_notes\.body\./);
+    assert.equal((await u1.call('DELETE', `/api/mynotes/${first.id}`)).body.notes.length, 1);
+    assert.equal(server.db.prepare('SELECT COUNT(*) n FROM user_notes').get().n, 1, 'a deleted note is really gone');
+  } finally { server.close(); server.closeAllConnections?.(); }
+});
+
+test('languages: every text in the app has an English and a Portuguese translation', async () => {
+  const fs = await import('node:fs');
+  const { EN } = await import('../public/js/i18n-en.js');
+  const { PT } = await import('../public/js/i18n-pt.js');
+  const keys = new Set();
+  for (const f of ['app', 'ui', 'lock']) {
+    const s = fs.readFileSync(new URL(`../public/js/${f}.js`, import.meta.url), 'utf8');
+    for (const m of s.matchAll(/\bT\('((?:[^'\\]|\\.)*)'/g)) keys.add(m[1].replace(/\\'/g, "'").replace(/\\n/g, '\n').replace(/\\\\/g, '\\'));
+  }
+  assert.ok(keys.size > 400);
+  for (const k of keys) { assert.ok(Object.hasOwn(EN, k), `English is missing: ${k}`); assert.ok(Object.hasOwn(PT, k), `Portuguese is missing: ${k}`); }
+  for (const [k, v] of Object.entries(EN)) assert.ok(!/[ء-ي]/.test(v), `Arabic left in English: ${k}`);
+  for (const [k, v] of Object.entries(PT)) assert.ok(!/[ء-ي]/.test(v), `Arabic left in Portuguese: ${k}`);
+  // English is the default; Arabic stays exactly as written
+  globalThis.localStorage = { getItem: () => null };
+  const { T, lang } = await import('../public/js/i18n.js');
+  assert.equal(lang, 'en');
+  assert.equal(T('حفظ'), 'Save');
+  assert.equal(T('قبل {0} د', 5), '5 min ago');
+  assert.equal(T('اسم الصنف قصير'), 'The item name is too short');
+  assert.equal(T('الرمز غلط، باقي 3 محاولات'), 'Wrong PIN, 3 attempts left');
+  const parsed = parseEntry('Ali took 5 at 40 and paid 100');
+  assert.deepEqual(parsed.map((e) => [e.kind, e.person, e.qty ?? e.amount]), [['sale', 'Ali', 5], ['pay', 'Ali', 100]]);
+  assert.deepEqual(parseEntry('Ali levou 5 por 40 e pagou 100').map((e) => e.kind), ['sale', 'pay']);
+});

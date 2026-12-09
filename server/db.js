@@ -96,6 +96,15 @@ CREATE TABLE IF NOT EXISTS notes (
   edited_at   INTEGER
 );
 CREATE INDEX IF NOT EXISTS notes_page ON notes(page_id, deleted);
+-- a person's own notes (not tied to a session): as many as they like, each with the time it was last edited
+CREATE TABLE IF NOT EXISTS user_notes (
+  id          INTEGER PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body        TEXT NOT NULL,
+  created_at  INTEGER NOT NULL,
+  edited_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS user_notes_user ON user_notes(user_id, id);
 -- one step of undo per person: the last change they made, and how to reverse it
 CREATE TABLE IF NOT EXISTS undo (
   user_id     INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

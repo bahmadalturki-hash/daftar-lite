@@ -617,3 +617,14 @@ body:not(:has(.composer)) .fab { bottom: calc(var(--safe-b) + 20px); }
 .bubble.me .vbar { background: rgba(255,255,255,.35); }
 .vbar i { display: block; height: 100%; width: 0; background: currentColor; border-radius: 2px; }
 .vdur { font-size: 13px; opacity: .85; }
+
+/* ---- languages: English and Portuguese read left to right ---- */
+.lang-seg { margin: 0 0 18px; }
+.auth .lang-seg { margin-bottom: 22px; }
+:root[dir="ltr"] .flip svg { transform: scaleX(-1); }
+:root[dir="ltr"] .bubble.me { align-self: flex-end; }
+:root[dir="ltr"] .bubble.them { align-self: flex-start; }
+:root[dir="ltr"] .switch::after { right: auto; left: 2px; }
+:root[dir="ltr"] .switch.on::after { transform: translateX(20px); }
+:root[dir="ltr"] .grid th.rh, :root[dir="ltr"] .grid td.rh { right: auto; left: 0; }
+:root[dir="ltr"] .grid td.txt { text-align: left; direction: ltr; }

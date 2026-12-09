@@ -88,6 +88,7 @@ export const SEALED = {
   entries: { owner: 'user_id', cols: ['person', 'qty', 'price', 'amount', 'note', 'op_date'] },
   ledger: { owner: 'user_id', cols: ['amount', 'note'] },
   notes: { owner: 'user_id', cols: ['body'] },
+  user_notes: { owner: 'user_id', cols: ['body'] },
   messages: { owner: 'user_id', cols: ['body', 'audio'] },
   activity: { owner: 'user_id', cols: ['detail'] },
   undo: { owner: 'user_id', cols: ['label', 'data'], rowId: 'user_id' },

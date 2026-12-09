@@ -1,3 +1,4 @@
+import { T } from './i18n.js';
 // Small UI helpers: escaping, API calls, icons, toasts, action sheets, bottom sheets, drag-to-reorder.
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -15,7 +16,7 @@ export async function api(method, url, body) {
   let data = {};
   try { data = await res.json(); } catch { /* empty */ }
   if (!res.ok) {
-    const err = new Error(data?.error?.message || (res.status === 429 ? 'محاولات كثيرة، جرّب بعد شوي' : res.status === 403 ? 'طلب مرفوض' : 'صار خطأ في الاتصال'));
+    const err = new Error(T(data?.error?.message || '') || (res.status === 429 ? T('محاولات كثيرة، جرّب بعد شوي') : res.status === 403 ? T('طلب مرفوض') : T('صار خطأ في الاتصال')));
     err.status = res.status; err.code = data?.error?.code;
     if (res.status === 401 && err.code === 'AUTH') window.dispatchEvent(new CustomEvent('auth-lost'));
     if (err.code === 'PIN_LOCKED' || err.code === 'PIN_SETUP') window.dispatchEvent(new CustomEvent('pin-needed', { detail: err.code }));
@@ -72,7 +73,7 @@ export function actionSheet(title, options) {
   return new Promise((resolve) => {
     const scrim = document.createElement('div');
     scrim.className = 'modal-scrim';
-    scrim.innerHTML = `<div class="actions"><div class="group">${title ? `<div class="head">${esc(title)}</div>` : ''}${options.map((o, i) => `<button class="row${o.danger ? ' danger' : ''}" data-i="${i}">${esc(o.label)}</button>`).join('')}</div><button class="row cancel" data-i="-1">إلغاء</button></div>`;
+    scrim.innerHTML = `<div class="actions"><div class="group">${title ? `<div class="head">${esc(title)}</div>` : ''}${options.map((o, i) => `<button class="row${o.danger ? ' danger' : ''}" data-i="${i}">${esc(o.label)}</button>`).join('')}</div><button class="row cancel" data-i="-1">${T('إلغاء')}</button></div>`;
     const done = (v) => { scrim.remove(); resolve(v); };
     scrim.addEventListener('click', (e) => {
       const b = e.target.closest('[data-i]');
@@ -84,11 +85,11 @@ export function actionSheet(title, options) {
 }
 
 /** Bottom sheet with a form. build(sheetEl, close) wires it up; resolves when closed with the value passed to close(). */
-export function bottomSheet({ title, html, okLabel = 'تم', onOk, onMount }) {
+export function bottomSheet({ title, html, okLabel = T('تم'), onOk, onMount }) {
   return new Promise((resolve) => {
     const scrim = document.createElement('div');
     scrim.className = 'modal-scrim';
-    scrim.innerHTML = `<div class="sheet"><div class="sheet-grip"></div><div class="sheet-head"><button class="nav-btn" data-x>إلغاء</button><div class="t">${esc(title)}</div><button class="nav-btn" data-ok><b>${esc(okLabel)}</b></button></div>${html}<div class="err-box" data-err></div></div>`;
+    scrim.innerHTML = `<div class="sheet"><div class="sheet-grip"></div><div class="sheet-head"><button class="nav-btn" data-x>${T('إلغاء')}</button><div class="t">${esc(title)}</div><button class="nav-btn" data-ok><b>${esc(okLabel)}</b></button></div>${html}<div class="err-box" data-err></div></div>`;
     const sheet = scrim.firstElementChild;
     const close = (v) => { scrim.remove(); resolve(v); };
     scrim.addEventListener('click', (e) => { if (e.target === scrim || e.target.closest('[data-x]')) close(null); });
@@ -104,7 +105,7 @@ export function bottomSheet({ title, html, okLabel = 'تم', onOk, onMount }) {
   });
 }
 
-export function confirmSheet(title, label = 'حذف') {
+export function confirmSheet(title, label = T('حذف')) {
   return actionSheet(title, [{ label, value: true, danger: true }]).then((v) => !!v);
 }
 
@@ -161,13 +162,13 @@ function addEye(input) {
   input.dataset.eye = '1';
   const b = document.createElement('button');
   b.type = 'button'; b.className = 'eye'; b.innerHTML = EYE;
-  b.setAttribute('aria-label', 'إظهار كلمة المرور'); b.setAttribute('aria-pressed', 'false');
+  b.setAttribute('aria-label', T('إظهار كلمة المرور')); b.setAttribute('aria-pressed', 'false');
   b.addEventListener('click', () => {
     const show = input.type === 'password';
     input.type = show ? 'text' : 'password';
     b.innerHTML = show ? EYE_OFF : EYE;
     b.setAttribute('aria-pressed', String(show));
-    b.setAttribute('aria-label', show ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور');
+    b.setAttribute('aria-label', show ? T('إخفاء كلمة المرور') : T('إظهار كلمة المرور'));
     input.focus();
   });
   input.after(b);

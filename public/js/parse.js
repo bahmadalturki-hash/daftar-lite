@@ -96,14 +96,23 @@ const KW = {
   pay: ['دفع', 'دفعت', 'سدد', 'سددت', 'حول', 'حولت', 'حوّل', 'سلم', 'سلمني', 'عطاني', 'اداني', 'ادي', 'جابلي', 'رجع'],
   expense: ['مصروف', 'مصاريف', 'صرفت', 'صرفنا', 'صرف', 'نقل', 'توصيل', 'شحن', 'اجره', 'اجار', 'ايجار', 'عمال', 'عماله', 'تحميل'],
 };
+// the same sentences in English and Portuguese: «Ali took 5 at 40 and paid 100», «Ali levou 5 por 40 e pagou 100»
+KW.buy.push('bought', 'buy', 'purchased', 'received', 'comprei', 'comprou', 'compramos', 'compra', 'recebi');
+KW.sale.push('took', 'takes', 'sold', 'sell', 'gave', 'levou', 'pegou', 'vendi', 'vendeu', 'vendemos', 'venda');
+KW.pay.push('paid', 'pays', 'pay', 'transferred', 'returned', 'pagou', 'paguei', 'pagaram', 'transferiu', 'devolveu');
+KW.expense.push('expense', 'expenses', 'spent', 'transport', 'shipping', 'delivery', 'rent', 'despesa', 'despesas', 'gastei', 'gasto', 'frete', 'transporte', 'aluguel');
+const LATIN_KW = new Set(Object.values(KW).flat().filter((w) => /^[a-z]/.test(w)));
 const ALL_KW = Object.entries(KW).flatMap(([k, ws]) => ws.map((w) => [w, k]));
-const PRICE_MARK = /(?:^|\s)(?:ب|بـ|بسعر|سعر|السعر|بقيمه|قيمه|الحبه|الكرتون|للكرتون|كل)\s*$/;
-const STOP = new Set(['انا', 'احنا', 'و', 'اليوم', 'امس', 'بكره', 'الصبح', 'العصر', 'المغرب', 'الليل', 'قد', 'لقد', 'تم', 'ثم', 'بعدين', 'كمان', 'برضو', 'ايضا', 'منه', 'منها']);
-const UNIT_WORDS = /^(كرتون|كراتين|كرتونه|حبه|حبات|صندوق|صناديق|كيلو|كيلوات|كيس|اكياس|طن|ريال|ريالات|دولار|جنيه|كوين|قطعه|قطع|علبه|علب)$/;
+const PRICE_MARK = /(?:^|\s)(?:ب|بـ|بسعر|سعر|السعر|بقيمه|قيمه|الحبه|الكرتون|للكرتون|كل|at|for|@|each|price|por|a|cada)\s*$/i;
+const STOP = new Set(['انا', 'احنا', 'و', 'اليوم', 'امس', 'بكره', 'الصبح', 'العصر', 'المغرب', 'الليل', 'قد', 'لقد', 'تم', 'ثم', 'بعدين', 'كمان', 'برضو', 'ايضا', 'منه', 'منها', 'i', 'we', 'today', 'yesterday', 'eu', 'hoje', 'ontem', 'the', 'to', 'from', 'o', 'a', 'de', 'para']);
+const UNIT_WORDS = /^(كرتون|كراتين|كرتونه|حبه|حبات|صندوق|صناديق|كيلو|كيلوات|كيس|اكياس|طن|ريال|ريالات|دولار|جنيه|كوين|قطعه|قطع|علبه|علب|cartons?|box|boxes|kg|kilos?|bags?|pieces?|pcs|units?|riyals?|dollars?|caixas?|quilos?|sacos?|unidades?|pe[cç]as?|reais|real)$/i;
 
 function findKeyword(words) {
   for (let i = 0; i < words.length; i++) {
     const w = words[i].replace(/^و(?=..)/, '');
+    const lw = w.toLowerCase();
+    if (LATIN_KW.has(lw)) return { i, kind: ALL_KW.find(([kw]) => kw === lw)[1], kw: words[i] };
+    if (/^[a-z]/i.test(w)) continue;
     for (const [kw, kind] of ALL_KW) if (w === kw || (w.startsWith(kw) && w.length - kw.length <= 2 && kind !== 'expense')) return { i, kind, kw: words[i] };
   }
   return null;
@@ -119,7 +128,8 @@ function numbersIn(text) {
 
 /** Split «محمد اخذ 5 بـ 40 ودفع 100، وخالد دفع 50» into clauses at a keyword that starts with «و» or a comma. */
 function clauses(text) {
-  const parts = text.split(/\s*[،,؛;\n]+\s*|\s+(?:و\s*)?(?:بعدين|ثم)\s+/).filter(Boolean);
+  const latin = text.replace(/\s+(?:and|then|e|depois)\s+(?=(\S+))/gi, (m, next) => (LATIN_KW.has(next.toLowerCase()) ? ' ، ' : m));
+  const parts = latin.split(/\s*[،,؛;\n]+\s*|\s+(?:و\s*)?(?:بعدين|ثم)\s+/).filter(Boolean);
   const out = [];
   for (const p of parts) {
     const words = p.split(' ');
@@ -137,7 +147,7 @@ function clauses(text) {
 }
 
 function cleanPerson(ws) {
-  const kept = ws.map((w) => w.replace(/^ل(?=..)/, '')).filter((w) => w && !STOP.has(w) && !/^\d/.test(w) && !UNIT_WORDS.test(w));
+  const kept = ws.map((w) => w.replace(/^ل(?=..)/, '')).filter((w) => w && !STOP.has(w) && !STOP.has(w.toLowerCase()) && !/^\d/.test(w) && !UNIT_WORDS.test(w));
   return kept.slice(-3).join(' ');
 }
 
@@ -182,7 +192,7 @@ export function parseEntry(input, { defaultBuy = null, defaultSell = null } = {}
     } else {
       e.amount = nums[0].v;
       if (k.kind === 'expense') {
-        const label = words.filter((w) => !/^\d/.test(w) && !UNIT_WORDS.test(w) && !['مصروف', 'مصاريف', 'صرفت', 'صرفنا', 'صرف', 'على', 'علي', 'ب'].includes(w)).join(' ');
+        const label = words.filter((w) => !/^\d/.test(w) && !UNIT_WORDS.test(w) && !['مصروف', 'مصاريف', 'صرفت', 'صرفنا', 'صرف', 'على', 'علي', 'ب', 'expense', 'expenses', 'spent', 'on', 'for', 'despesa', 'despesas', 'gastei', 'gasto', 'com', 'de'].includes(w.toLowerCase())).join(' ');
         e.note = label;
       }
     }
